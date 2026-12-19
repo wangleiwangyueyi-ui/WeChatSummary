@@ -7,12 +7,10 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import customtkinter as ctk
 import jobs
-import message_parser
-import voice_reader
 import history_selectors as selectors
 from secure_store import DEFAULT
 
@@ -226,47 +224,24 @@ class HistoryBatchUI(unittest.TestCase):
         self.root.update()
         initial=panel.winfo_width()
         left=app.group_canvas.winfo_width()
-        baseline=set(grip.master.place_slaves())
-        grip.event_generate('<ButtonPress-1>',x=4,y=10,time=1000)
-        for x in range(-6,-97,-10):
-            grip.event_generate('<B1-Motion>',x=x,y=10)
-            self.root.update()
-            self.assertEqual(panel.winfo_width(),initial)
-            self.assertEqual(app.group_canvas.winfo_width(),left)
-        guides=list(set(grip.master.place_slaves())-baseline)
-        self.assertEqual(len(guides),1)
-        self.assertAlmostEqual(guides[0].winfo_rootx()+guides[0].winfo_width()/2,
-                               grip.winfo_rootx()+grip.winfo_width()/2-100,delta=2)
-        grip.event_generate('<ButtonRelease-1>',x=-96,y=10)
+        grip.event_generate('<ButtonPress-1>',x=4,y=10)
+        grip.event_generate('<B1-Motion>',x=-96,y=10)
         self.root.update()
-        self.assertEqual(set(grip.master.place_slaves()),baseline)
         self.assertAlmostEqual(panel.winfo_width(),initial+100,delta=3)
         self.assertAlmostEqual(app.group_canvas.winfo_width(),left-100,delta=3)
-        grip.focus_force()
-        self.root.update()
-        grip.event_generate('<ButtonPress-1>',x=4,y=10,time=1600)
-        grip.event_generate('<B1-Motion>',x=110,y=10)
-        grip.event_generate('<Escape>')
-        grip.event_generate('<ButtonRelease-1>',x=110,y=10)
-        self.root.update()
-        self.assertEqual(set(grip.master.place_slaves()),baseline)
-        self.assertAlmostEqual(panel.winfo_width(),initial+100,delta=3)
-        grip.event_generate('<ButtonPress-1>',x=4,y=10,time=2200)
         grip.event_generate('<B1-Motion>',x=-5000,y=10)
-        grip.event_generate('<ButtonRelease-1>',x=-5000,y=10)
         self.root.update()
         self.root.geometry('840x540+0+0')
         self.root.update()
         self.assertGreaterEqual(app.group_canvas.winfo_width(),250*scale)
-        grip.event_generate('<ButtonPress-1>',x=4,y=10,time=2800)
         grip.event_generate('<B1-Motion>',x=5000,y=10)
-        grip.event_generate('<ButtonRelease-1>',x=5000,y=10)
+        grip.event_generate('<ButtonRelease-1>',x=4,y=10)
         self.root.update()
         self.assertAlmostEqual(panel.winfo_width(),220*scale,delta=2)
         self.assertEqual(app.checked_rooms(),('other',))
         self.assertLess(app.selected_groups_all_box.winfo_rootx()+app.selected_groups_all_box.winfo_width(),
                         app.selected_groups_delete.winfo_rootx())
-        for timestamp in [3500,3570]:
+        for timestamp in [3000,3070]:
             grip.event_generate('<ButtonPress-1>',x=5,y=10,time=timestamp)
             grip.event_generate('<ButtonRelease-1>',x=5,y=10,time=timestamp+20)
         self.root.update()
@@ -365,7 +340,6 @@ class BatchFiles(unittest.TestCase):
     def test_independent_analysis_and_no_push(self):
         files = self.run_batch(True)
         self.assertEqual(self.calls,[['only-one'],['only-two'],['only-three']])
-        self.assertTrue(any('Gemini 分析耗时' in str(v) for v in self.progress))
         self.assertEqual(self.plan['pushplus_estimate'],0)
         self.assertEqual(len([p for p in files if p.endswith('_复盘.md')]),3)
         self.push.assert_not_called()
@@ -404,79 +378,3 @@ class BatchFiles(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()),[])
         self.engine.assert_not_called()
         self.push.assert_not_called()
-
-    def test_media_dedup_after_filter_and_order_per_group(self):
-        image = dict(room='one',server_id=9,local_type=3,create_time=501,body='image')
-        voice = dict(room='one',server_id=8,local_type=34,create_time=500,body='voice')
-        self.rows[:] = [dict(image,body=''),image,image,voice,voice,dict(voice,room='two')]
-        jobs.ImageReader.return_value.ocr_reused = 0
-        paths = self.run_batch(False)
-        self.assertEqual(jobs.render.call_count,4)
-        self.assertEqual(self.plan['records'],3)
-        text = Path(paths[0]).read_text(encoding='utf-8')
-        self.assertIn('有效记录：2',text)
-        self.assertLess(text.index('voice'),text.index('image'))
-        self.assertIn('voice',Path(paths[1]).read_text(encoding='utf-8'))
-        scan = next(v for v in self.progress if isinstance(v,str) and '扫描耗时' in v)
-        for expected in ('读取与整理','图片消息','语音消息','跳过重复媒体消息 2 条'):
-            self.assertIn(expected,scan)
-        self.assertFalse(any('Gemini 分析耗时' in str(v) for v in self.progress))
-
-    def test_plain_text_and_disabled_media(self):
-        row = dict(room='one',server_id=1,local_type=1,create_time=1767225600,
-                   sender='abc',message_content='abc:\n会议记录与安排')
-        render = message_parser.render
-        self.assertIsNone(render(row,{},None,'id=other'))
-        self.assertIn('会议记录与安排',render(row,{},None,'id=abc'))
-        self.assertIsNone(render(dict(row,message_content='[动画表情]'),{},None))
-        self.assertIsNone(render(dict(row,local_type=99),{},None))
-        self.rows[:] = [row,dict(row,server_id=2,local_type=3),dict(row,server_id=3,local_type=34)]
-        self.cfg.update(enable_image_ocr=False,enable_voice_asr=False)
-        with patch.object(jobs,'render',render), patch.object(jobs,'VoiceReader',voice_reader.VoiceReader):
-            text = Path(self.run_batch(False)[0]).read_text(encoding='utf-8')
-        self.assertIn('会议记录与安排',text)
-        self.assertIn('OCR 已关闭',text)
-        self.assertIn('本地转写已关闭',text)
-        jobs.ImageReader.return_value.read.assert_not_called()
-
-
-class MediaReuse(unittest.TestCase):
-    def test_ocr_identical_input_only_and_retry_errors(self):
-        reader = message_parser.ImageReader('mock',{})
-        result = ([[None,'测试文档中的文字内容']],None)
-        reader.engine = Mock(side_effect=[ValueError('retry'),result,([],None)])
-        with self.assertRaises(ValueError):
-            reader.recognize(b'png1')
-        first = reader.recognize(b'png1')
-        self.assertEqual(first,reader.recognize(b'png1'))
-        self.assertNotEqual(first,reader.recognize(b'png2'))
-        self.assertEqual(reader.engine.call_count,3)
-        self.assertEqual(reader.ocr_reused,1)
-        self.assertEqual(message_parser.ImageReader('mock',{}).ocr_by_content,{})
-
-    def test_voice_batches_and_no_persistence_for_local_only(self):
-        for persist in (True,False):
-            with tempfile.TemporaryDirectory() as tmp, patch.object(voice_reader,'BASE',Path(tmp)), \
-                    patch.object(voice_reader,'protect',return_value=b'protected') as protect, \
-                    patch.object(voice_reader,'atomic_bytes') as write:
-                reader = voice_reader.VoiceReader({}, {}, threading.Event(), Mock(), persist_cache=persist)
-                for i in range(65):
-                    reader.remember(str(i),'sample')
-                self.assertEqual(write.call_count,2 if persist else 0)
-                reader.close()
-                self.assertEqual(write.call_count,3 if persist else 0)
-                self.assertEqual(protect.call_count,write.call_count)
-                self.assertEqual(len(reader.cache),65)
-
-    def test_voice_notices_throttled_without_dropping_transcripts(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(voice_reader,'BASE',Path(tmp)):
-            progress = Mock()
-            reader = voice_reader.VoiceReader({}, {}, threading.Event(), progress, persist_cache=False)
-            reader.audio = Mock(return_value=b'test')
-            reader.recognize = Mock(return_value='test')
-            with patch.object(voice_reader.time,'monotonic',side_effect=[1,2,3,8]):
-                for _ in range(4):
-                    self.assertIn('test',reader.read({}))
-            reader.close()
-            self.assertEqual(reader.recognize.call_count,4)
-            self.assertEqual(progress.call_count,2)

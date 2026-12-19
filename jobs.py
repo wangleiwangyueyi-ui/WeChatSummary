@@ -1,5 +1,4 @@
 import ctypes
-from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta
 import json
@@ -347,72 +346,8 @@ def plan_text(plan):
             '预检和次数估算：0 次外部 API。' + ('异常报警如触发，通常另需 1 次 PushPlus。' if plan.get('send_reports', True) and plan.get('push_enabled', True) else '') + '\n'
             '额度是本机估算，其他软件/升级前用量请到额度设置校准。')
 
-def _collect_entries(conn, rows, people, images, voices, person, use_ocr, receipt, cancel, progress):
-    """Collect a stream of readable messages. Keep the first *effective* copy."""
-    counts = Counter()
-    media_count, media_time = Counter(), Counter()
-    scanned = duplicates = 0
-    started = last_update = last_stats = time.perf_counter()
-
-    def report_scan(now):
-        elapsed = now-started
-        other = max(0, elapsed-sum(media_time.values()))
-        parts = [f'读取与整理 {other:.2f} 秒']
-        for kind, name in ((3, '图片消息'), (34, '语音消息')):
-            if media_count[kind]:
-                parts.append(f'{name} {media_count[kind]} 条用时 {media_time[kind]:.2f} 秒')
-        if duplicates:
-            parts.append(f'跳过重复媒体消息 {duplicates} 条')
-        if media_count[3] and images.ocr_reused:
-            parts.append(f'复用图片识别结果 {images.ocr_reused} 次')
-        progress(f'扫描耗时 {elapsed:.2f} 秒 · '+' · '.join(parts))
-
-    insert = conn.cursor()
-    for row in rows:
-        check_cancel(cancel)
-        room = row['room']
-        if receipt.get(room,{}).get('sent'):
-            continue
-        sid = row.get('server_id')
-        ident = f'{room}/{sid}' if sid else f'{room}/{row["shard"]}/{row["local_id"]}'
-        kind = int(row.get('local_type', 0)) & 0xffffffff
-        media = kind in (3, 34)
-        # Check the existing primary key only for costly media. A filtered-out
-        # first copy never prevents a later matching copy from being rendered.
-        if media and conn.execute('SELECT 1 FROM entries WHERE identity=?',(ident,)).fetchone():
-            duplicates += 1
-        else:
-            if media:
-                before = time.perf_counter()
-            body = render(row, people, images, person, use_ocr, voices)
-            if media:
-                media_time[kind] += time.perf_counter()-before
-                media_count[kind] += 1
-            if body:
-                insert.execute('INSERT OR IGNORE INTO entries VALUES (?,?,?,?)',
-                               (ident,room,row['create_time'],body))
-                counts[room] += insert.rowcount
-        scanned += 1
-        now = time.perf_counter()
-        if scanned % 200 == 0 or now-last_update >= 1:
-            progress({'scanned':scanned,'matched':conn.total_changes})
-            last_update = now
-        if now-last_stats >= 30:
-            report_scan(now)
-            last_stats = now
-    insert.close()
-    check_cancel(cancel)
-    if len(counts)>1:
-        # All later per-room reads use this ordering, including Gemini chunks.
-        conn.execute('CREATE INDEX room_order ON entries(room,moment,identity)')
-    conn.commit()
-    report_scan(time.perf_counter())
-    return scanned, counts
-
-
 def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress, approve_plan=None,
             *, history_batch=False, send_reports=True):
-    started = time.perf_counter()
     if not rooms:
         raise ValueError('请至少选择一个群聊')
     if start > end:
@@ -443,31 +378,37 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
         conn = sqlite3.connect(str(Path(tmp)/'results.sqlite'))
         conn.execute('CREATE TABLE entries (identity TEXT PRIMARY KEY, room TEXT, moment INTEGER, body TEXT)')
         try:
-            use_ocr = cfg.get('enable_image_ocr', True)
-            media_options = [label for enabled,label in ((use_ocr,'图片 OCR'),
-                             (cfg.get('enable_voice_asr', True),'语音转写')) if enabled]
-            mode = '已开启'+'、'.join(media_options) if media_options else '不做图片识别和本地语音转写'
-            progress(f'本地准备耗时 {time.perf_counter()-started:.2f} 秒 · {mode}')
-            scanned, counts = _collect_entries(
-                conn, messages(cfg, secrets, rooms, int(start.timestamp()), int(end.timestamp()), progress, cancel),
-                people, images, voices, person, use_ocr, receipt, cancel, progress)
+            scanned = 0
+            last_update = time.monotonic()
+            for row in messages(cfg, secrets, rooms, int(start.timestamp()), int(end.timestamp()), progress, cancel):
+                check_cancel(cancel)
+                if receipt.get(row['room'],{}).get('sent'):
+                    continue
+                body = render(row, people, images, person, cfg.get('enable_image_ocr', True), voices)
+                if body:
+                    sid = row.get('server_id')
+                    ident = f'{row["room"]}/{sid}' if sid else f'{row["room"]}/{row["shard"]}/{row["local_id"]}'
+                    conn.execute('INSERT OR IGNORE INTO entries VALUES (?,?,?,?)', (ident,row['room'],row['create_time'],body))
+                scanned += 1
+                if scanned % 200 == 0 or time.monotonic()-last_update >= 1:
+                    last_update = time.monotonic()
+                    # Only successful inserts count. Duplicate rows are ignored by SQLite.
+                    progress({'scanned':scanned,'matched':conn.total_changes})
+            conn.commit()
             records = conn.total_changes
             progress({'percent':54,'stage':'统计有效记录','scanned':scanned,'records':records,
                       'text':f'已检查 {scanned} 条，筛选、去重后共 {records} 条有效记录'})
             part_counts = {}
             resume_push_parts = 0
             for room in rooms:
-                check_cancel(cancel)
                 previous = receipt.get(room,{})
                 if previous.get('sent'):
                     continue
                 if summarize and previous.get('report') and Path(previous['report']).is_file():
                     resume_push_parts += len(push_parts(Path(previous['report']).read_text(encoding='utf-8'),'群聊总结：'+display(people,room)))
                 elif summarize:
-                    part_counts[room] = 0
-                    if counts[room]:
-                        values = (r[0] for r in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,)))
-                        part_counts[room] = sum(1 for _ in chunks(values))
+                    values = (r[0] for r in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,)))
+                    part_counts[room] = sum(1 for _ in chunks(values))
             push_enabled = summarize and send_reports and any(a.get('enabled',True) for a in accounts(cfg,secrets,'pushplus'))
             plan = estimate_calls(list(part_counts.values()),push_enabled,int(cfg.get('max_api_calls',100)),resume_push_parts)
             plan.update(records=records,groups=len(rooms),local_only=not summarize)
@@ -479,17 +420,15 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                 raise Cancelled('已取消，尚未发送本次聊天内容到外部 API')
             check_cancel(cancel)
             def write_record(room, name, path):
-                write_started = time.perf_counter()
-                total = counts[room]
+                total = conn.execute('SELECT count(*) FROM entries WHERE room=?', (room,)).fetchone()[0]
                 with path.open('x',encoding='utf-8') as out:
                     out.write(f'# {name}\n\n群标识：{room}\n\n区间：{start} 至 {end}\n\n人物：{person or "全群"}；有效记录：{total}\n\n')
                     out.write('范围仅含本机已同步记录；已过滤常见水贴。未解码图片和未转写语音保留占位标记。\n\n')
-                    if total:
-                        for (body,) in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity', (room,)):
-                            check_cancel(cancel)
-                            out.write(body+'\n\n')
+                    for (body,) in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity', (room,)):
+                        check_cancel(cancel)
+                        out.write(body+'\n\n')
                 exports.append(str(path))
-                progress(f'已导出 {name}：{total} 条，写入耗时 {time.perf_counter()-write_started:.2f} 秒，{path}')
+                progress(f'已导出 {name}：{total} 条，{path}')
                 return total
 
             if history_batch:
@@ -555,12 +494,10 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     summary_engine.progress_start = room_start+room_span*.05
                     summary_engine.progress_span = room_span*.88
                     partial = outdir/(label+'_分段摘要.md')
-                    analysis_started = time.perf_counter()
                     with partial.open('w',encoding='utf-8') as saved, closing(conn.execute(
                             'SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,))) as cursor:
                         values = (r[0] for r in cursor)
                         result = summary_engine.summarize(values, f'群聊：{name}；关注人：{person or "全群"}。',saved)
-                    progress(f'第 {room_index+1} 群 Gemini 分析耗时 {time.perf_counter()-analysis_started:.2f} 秒')
                     voice_gaps = conn.execute('SELECT count(*) FROM entries WHERE room=? AND instr(body,?)>0',
                         (room,'[语音消息：')).fetchone()[0]
                     image_gaps = conn.execute('SELECT count(*) FROM entries WHERE room=? AND instr(body,?)>0',

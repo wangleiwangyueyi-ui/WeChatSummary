@@ -224,67 +224,37 @@ def group_divider(content,panel):
         grip.coords(line,x,0,x,event.height)
         grip.coords(handle,x,y-half,x,y+half)
         grip.itemconfigure(handle,width=round(4*scale()))
-    def clamp(requested):
-        limit=max(220,int(content.winfo_width()/scale())-290)
-        return max(220,min(limit,round(requested)))
     def resize(requested=None):
         nonlocal preferred
-        if content.winfo_width()<=1:
+        width=content.winfo_width()/scale()
+        if width<1:
             return
+        limit=max(220,int(width)-290)
         if requested is not None:
-            preferred=clamp(requested)
-        target=clamp(preferred)
+            preferred=max(220,min(limit,round(requested)))
+        target=min(preferred,limit)
         if panel.cget('width')!=target:
             panel.configure(width=target)
-    # Moving a single native guide avoids a full layout and glass redraw on
-    # every pointer event. Keep the pointer in screen pixels until release.
-    guide=tk.Frame(content,bg=theme['primary'],borderwidth=0,highlightthickness=0,
-                   cursor='sb_h_double_arrow',takefocus=False)
-    origin=None
-    def cancel(_=None):
-        nonlocal origin
-        if origin is not None:
-            origin=None
-            guide.place_forget()
     def start(event):
-        nonlocal origin
-        cancel()
-        tip.hide()
         grip.focus_set()
-        origin=event.x_root,panel.cget('width')
-    def target_width(event):
-        x,width=origin
-        return clamp(width+(x-event.x_root)/scale())
+        grip.origin=event.x_root,panel.winfo_width()/scale()
     def drag(event):
-        if origin is None:
-            return
-        center=grip.winfo_x()+grip.winfo_width()//2
-        offset=round((panel.cget('width')-target_width(event))*scale())
-        guide.place(x=center+offset,y=0,anchor='n',width=max(2,round(2*scale())),relheight=1)
-    def finish(event):
-        if origin is None:
-            return
-        width=target_width(event)
-        cancel()
-        if panel.cget('width')!=width:
-            resize(width)
+        x,width=grip.origin
+        resize(width+(x-event.x_root)/scale())
     def reset(event):
-        cancel()
         resize(default)
+        grip.origin=event.x_root,default
+    grip.origin=(0,default)
     grip.bind('<Configure>',paint)
     grip.bind('<ButtonPress-1>',start)
     grip.bind('<B1-Motion>',drag)
-    grip.bind('<ButtonRelease-1>',finish)
-    grip.bind('<Escape>',cancel)
-    grip.bind('<FocusOut>',cancel)
-    grip.bind('<Unmap>',cancel)
     grip.bind('<Double-Button-1>',reset)
     grip.bind('<Left>',lambda _:resize(panel.cget('width')+16))
     grip.bind('<Right>',lambda _:resize(panel.cget('width')-16))
     grip.bind('<Enter>',lambda _:grip.itemconfigure(handle,fill=theme['primary']))
     grip.bind('<Leave>',lambda _:grip.itemconfigure(handle,fill=theme['hint']))
     content.bind('<Configure>',lambda _:resize(),add='+')
-    tip=Tooltip(grip,'拖动蓝线，松开调整宽度。双击恢复默认。')
+    Tooltip(grip,'左右拖动调整两栏宽度，双击恢复默认。')
     return grip
 
 
@@ -457,7 +427,7 @@ def build_workspace(app):
     Tooltip(analyze,'确认后按群保存记录，由 Gemini 分别分析，再把分析报告推送到手机。')
     local=action(app,actions,'export_only','仅导出记录',lambda:app.custom(False),width=96)
     local.pack(side='right',padx=(6,6))
-    Tooltip(local,'按群保存到本地，不分析、不推送。\n只需文字时，可先取消勾选「图片 OCR」和「语音转写」来加快导出。')
+    Tooltip(local,'每个群保存一份本地文件，不调用 Gemini，不推送手机。')
     app.quick('过去24小时')
     app.start.trace_add('write',app.date_edited)
     app.end.trace_add('write',app.date_edited)

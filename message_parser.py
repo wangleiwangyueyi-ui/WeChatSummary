@@ -171,11 +171,7 @@ def voice(content):
     return '[语音消息：本地记录未提供转文字]'
 
 def useful(text):
-    if text.strip().casefold() in NOISE:
-        return False
-    if '[' in text:
-        text = re.sub(r'\[[^\]]{1,8}\]', '', text)
-    return bool(re.search(r'[\w\u3400-\u9fff]', text))
+    return text.strip().casefold() not in NOISE and bool(re.search(r'[\w\u3400-\u9fff]', re.sub(r'\[[^\]]{1,8}\]', '', text)))
 
 MAGICS = (b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n', b'GIF8', b'BM', b'RIFF')
 
@@ -242,26 +238,6 @@ class ImageReader:
         self.index = {}
         self.cache = {}
         self.engine = None
-        self.ocr_by_content = {}
-        self.ocr_reused = 0
-
-    def recognize(self, image):
-        # Forwarded copies may have unrelated paths. Only reuse a successful
-        # result for identical OCR input in this job, never store the image.
-        digest = hashlib.sha256(image).digest()
-        if digest in self.ocr_by_content:
-            self.ocr_reused += 1
-            return self.ocr_by_content[digest]
-        if self.engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-            self.engine = RapidOCR()
-        result, _ = self.engine(image)
-        value = ' | '.join(str(x[1]).strip() for x in result or [])
-        output = '[图片文字] '+value if len(re.sub(r'\W', '', value)) > 8 else '[图片：未识别到超过 8 字的文字]'
-        if len(self.ocr_by_content) >= 4096:
-            self.ocr_by_content.pop(next(iter(self.ocr_by_content)))
-        self.ocr_by_content[digest] = output
-        return output
 
     def read(self, room, content, packed_info=None):
         # WeChat 4.x uses a separate local attachment ID in packed_info_data.
@@ -285,7 +261,6 @@ class ImageReader:
         errors = []
         for path in candidates:
             if path in self.cache:
-                self.ocr_reused += 1
                 return self.cache[path]
             try:
                 if path.stat().st_size > 100*1024*1024:
@@ -295,7 +270,12 @@ class ImageReader:
                     shutil.copy2(path, copied)
                     image = ocr_image(decode_image(copied.read_bytes(), self.secrets.get('image_key_hex', ''),
                                                   self.secrets.get('image_xor_key')))
-                output = self.recognize(image)
+                if self.engine is None:
+                    from rapidocr_onnxruntime import RapidOCR
+                    self.engine = RapidOCR()
+                result, _ = self.engine(image)
+                value = ' | '.join(str(x[1]).strip() for x in result or [])
+                output = '[图片文字] '+value if len(re.sub(r'\W', '', value)) > 8 else '[图片：未识别到超过 8 字的文字]'
                 self.cache[path] = output
                 return output
             except Exception as exc:
@@ -304,9 +284,6 @@ class ImageReader:
 
 def render(row, people, image_reader, keyword='', use_ocr=True, voice_reader=None):
     from db_reader import display
-    kind = int(row.get('local_type', 0)) & 0xffffffff
-    if kind not in (1, 3, 34, 49):
-        return None
     content = content_of(row)
     sender_id = row.get('sender', '')
     if '\n' in content[:128]:
@@ -315,10 +292,9 @@ def render(row, people, image_reader, keyword='', use_ocr=True, voice_reader=Non
             sender_id = sender_id or head[:-1]
             content = rest
     sender = display(people, sender_id)
-    matched = True
-    if keyword:
-        aliases = people.get(sender_id, {})
-        matched = match_name(keyword, sender, (sender_id, aliases.get('nick_name'), aliases.get('remark'), aliases.get('alias')))
+    aliases = people.get(sender_id, {})
+    matched = match_name(keyword, sender, (sender_id, aliases.get('nick_name'), aliases.get('remark'), aliases.get('alias')))
+    kind = int(row.get('local_type', 0)) & 0xffffffff
     if kind == 49:
         body = app_message(content, '' if matched else keyword)
     elif not matched:
@@ -333,7 +309,9 @@ def render(row, people, image_reader, keyword='', use_ocr=True, voice_reader=Non
         body = voice(content)
         if body.startswith('[语音消息：') and voice_reader is not None:
             body = voice_reader.read(row)
+    else:
+        return None
     if not body:
         return None
-    moment = datetime.fromtimestamp(row['create_time']).isoformat(' ', timespec='seconds')
+    moment = datetime.fromtimestamp(row['create_time']).strftime('%Y-%m-%d %H:%M:%S')
     return f'[{moment}] {sender} ({sender_id or "身份未提供"}): {body}'
