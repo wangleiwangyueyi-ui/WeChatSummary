@@ -219,9 +219,44 @@ def contacts(cfg, secrets, cancel=None):
                 uid = d['username']
                 if not uid:
                     continue
+                d['_table'] = table
                 old = result.get(uid, {})
                 result[uid] = {**d, **old}
     return result
+
+def active_sessions(cfg, secrets, cancel=None):
+    """Best-effort lookup of active chat usernames from session.db."""
+    check_cancel(cancel)
+    try:
+        session_db = storage(cfg) / 'session' / 'session.db'
+    except ValueError:
+        return set()
+    if not session_db.is_file():
+        return set()
+    try:
+        with snapshot(session_db, secrets.get('db_keys', {}), cancel) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'SessionTable' not in tables:
+                return set()
+            cols = {r[1] for r in conn.execute('PRAGMA table_info("SessionTable")')}
+            if 'username' not in cols:
+                return set()
+            where = ' WHERE is_hidden=0' if 'is_hidden' in cols else ''
+            return {r[0] for r in conn.execute(f'SELECT username FROM "SessionTable"{where}') if r[0]}
+    except Cancelled:
+        raise
+    except (KeyError, ValueError, RuntimeError, OSError, sqlite3.Error):
+        return set()
+
+def attachment_chat_hashes(cfg):
+    """Fast filesystem check for chats with local media folders (no DB decryption)."""
+    try:
+        root = storage(cfg).parent / 'msg' / 'attach'
+        if not root.is_dir():
+            return set()
+        return {p.name.lower() for p in root.iterdir() if p.is_dir() and len(p.name) == 32}
+    except (OSError, ValueError):
+        return set()
 
 def display(contact, uid):
     row = contact.get(uid, {})

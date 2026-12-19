@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlparse
 import requests
 from db_reader import contacts, display, messages, verify_database_keys
+from group_search import is_group_chat
 from message_parser import ImageReader, render
 from voice_reader import VoiceReader
 from secure_store import BASE, atomic_bytes
@@ -55,7 +56,13 @@ def filename(value):
     result = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', value).rstrip('. ')[:70]
     if result.upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(10)),*(f'LPT{i}' for i in range(10))}:
         result = '_'+result
-    return result or '群聊'
+    return result or '会话'
+
+def report_title(cfg, name, room=''):
+    custom = cfg.get('report_title_prefix')
+    if custom:
+        return custom + name
+    return ('群聊总结：' if is_group_chat(room) else '私聊总结：') + name
 
 def chunks(values, limit=14000):
     current = ''
@@ -70,7 +77,7 @@ def chunks(values, limit=14000):
     if current:
         yield current
 
-def with_coverage(summary, records, voice_gaps, image_gaps):
+def with_coverage(summary, records, voice_gaps, image_gaps, *, is_group=True):
     """Replace model-invented completeness statements with measured local facts."""
     kept = []
     skipping_level = None
@@ -86,12 +93,13 @@ def with_coverage(summary, records, voice_gaps, image_gaps):
         if skipping_level is None:
             kept.append(line)
     body = '\n'.join(kept).rstrip()
+    speakers_note = '群友的陈述和数字未作外部核实。' if is_group else '对话双方的陈述和数字未作外部核实。'
     return (body + '\n\n## 本地资料覆盖说明（程序统计）\n\n'
             f'- 本次导出记录：{records} 条。\n'
             f'- 未提供转文字内容的语音：{voice_gaps} 条，摘要未包含这些语音的具体内容。\n'
             '- 标注“本机识别”的语音为机器转写，姓名、数字及方言可能识别有误。\n'
             f'- 留有图片状态占位的记录：{image_gaps} 条。\n'
-            '- 范围仅为本机已同步且符合筛选条件的记录；群友的陈述和数字未作外部核实。')
+            f'- 范围仅为本机已同步且符合筛选条件的记录；{speakers_note}')
 
 def push(token, title, markdown, cfg=None, progress=lambda _:None, cancel=None, tracker=None, secrets=None):
     global _next_push_at
@@ -200,8 +208,8 @@ class Summarizer:
                   '区分转发内原发言与转发者，不把引用当成本人观点，不臆造缺失内容。'
                   '优先按话题归纳，区分建议、请求、决定和已完成事项。请求出视频不能写成已决定制作视频。'
                   '待办没有明确负责人或期限时写“未明确”，不能替聊天参与者作出承诺。'
-                  '时间按记录转述，不推断未明确的时长；未经核实的数字或指控注明是群友自述。'
-                  '不输出文件名、群标识、资料缺口或资料完整性。'
+                  '时间按记录转述，不推断未明确的时长；未经核实的数字或指控注明是发言者自述。'
+                  '不输出文件名、群标识、会话标识、资料缺口或资料完整性。'
                   '资料覆盖情况由程序另行统计，不能猜测不存在的图片或语音。'+SUMMARY_LAYOUT+focus+'\n<聊天数据>\n'+body+'\n</聊天数据>')
         attempt = 0
         while True:
@@ -308,11 +316,12 @@ def estimate_calls(part_counts, push_enabled, maximum=100, resume_push_parts=0):
                 local_api=0)
 
 def batch_stems(rooms, people):
-    """Use the actual group name. Disambiguate Windows-equivalent names."""
+    """Use the actual group name for chatrooms and remark-first display name for contacts."""
     used = set()
     for room in rooms:
-        name = people.get(room, {}).get('nick_name') or display(people, room)
-        stem = filename(name).rstrip('. ') or '群聊'
+        row = people.get(room, {})
+        name = (row.get('nick_name') or display(people, room)) if is_group_chat(room) else display(people, room)
+        stem = filename(name).rstrip('. ') or ('群聊' if is_group_chat(room) else '联系人')
         if re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]', stem.split('.')[0].rstrip(), re.I):
             stem = '_' + stem
         candidate = stem
@@ -329,17 +338,17 @@ def plan_text(plan):
     prefix = ''
     if batch:
         prefix = '、'.join(name[:32] for name in batch[:5]) + ('…' if len(batch)>5 else '') + '\n'
-        prefix += f'按群名分别保存 {len(batch)} 份聊天记录。'
+        prefix += f'按会话名称分别保存 {len(batch)} 份聊天记录。'
         if not plan.get('local_only'):
-            prefix += '分别提交 Gemini，无记录的群跳过复盘。'
+            prefix += '分别提交 Gemini，无记录的会话跳过复盘。'
         prefix += '\n'
     if plan.get('local_only'):
-        return prefix + f'有效记录 {plan["records"]} 条，将导出 {plan["groups"]} 个群。Gemini 和 PushPlus 均为 0 次调用。'
+        return prefix + f'有效记录 {plan["records"]} 条，将导出 {plan["groups"]} 个会话。Gemini 和 PushPlus 均为 0 次调用。'
     push_note = (f'PushPlus：预计 {plan["pushplus_estimate"]} 次；长报告拆分会增加次数，发送前再次核对\n'
                  if plan.get('send_reports', True) else 'PushPlus：本次不推送到手机。\n')
     if plan.get('send_reports') and plan.get('push_enabled') is False:
         push_note = '未配置可用的 PushPlus 账号，继续后只会在本机保存分析报告，无法推送手机。\n'
-    return (prefix + f'有效记录 {plan["records"]} 条；本地导出 {plan["groups"]} 个群\n'
+    return (prefix + f'有效记录 {plan["records"]} 条；本地导出 {plan["groups"]} 个会话\n'
             f'Gemini：预计 {plan["gemini_estimate"]} 次（分段 {plan["gemini_chunks"]} 次，其余为合并预估）；含重试最多 {plan["gemini_max"]} 次\n'
             + push_note +
             '图片 OCR / 语音识别 / 数据库处理：0 次外部 API\n'
@@ -349,7 +358,7 @@ def plan_text(plan):
 def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress, approve_plan=None,
             *, history_batch=False, send_reports=True):
     if not rooms:
-        raise ValueError('请至少选择一个群聊')
+        raise ValueError('请至少选择一个群聊或联系人')
     if start > end:
         raise ValueError('起始时间不能晚于结束时间')
     if not summarize:
@@ -405,7 +414,7 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                 if previous.get('sent'):
                     continue
                 if summarize and previous.get('report') and Path(previous['report']).is_file():
-                    resume_push_parts += len(push_parts(Path(previous['report']).read_text(encoding='utf-8'),'群聊总结：'+display(people,room)))
+                    resume_push_parts += len(push_parts(Path(previous['report']).read_text(encoding='utf-8'),report_title(cfg,display(people,room),room)))
                 elif summarize:
                     values = (r[0] for r in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,)))
                     part_counts[room] = sum(1 for _ in chunks(values))
@@ -421,9 +430,12 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
             check_cancel(cancel)
             def write_record(room, name, path):
                 total = conn.execute('SELECT count(*) FROM entries WHERE room=?', (room,)).fetchone()[0]
+                is_group = is_group_chat(room)
+                id_line = f'群标识：{room}' if is_group else f'会话标识：{room}（个人对话）'
+                scope = person or ('全群' if is_group else '双方全部发言')
                 with path.open('x',encoding='utf-8') as out:
-                    out.write(f'# {name}\n\n群标识：{room}\n\n区间：{start} 至 {end}\n\n人物：{person or "全群"}；有效记录：{total}\n\n')
-                    out.write('范围仅含本机已同步记录；已过滤常见水贴。未解码图片和未转写语音保留占位标记。\n\n')
+                    out.write(f'# {name}\n\n{id_line}\n\n区间：{start} 至 {end}\n\n人物：{scope}；有效记录：{total}\n\n')
+                    out.write('范围仅含本机已同步记录；原样完整保留全部原始消息，不做水贴删减。未解码图片和未转写语音保留占位标记。\n\n')
                     for (body,) in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity', (room,)):
                         check_cancel(cancel)
                         out.write(body+'\n\n')
@@ -443,7 +455,7 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                               'text':f'正在导出 {index+1}/{len(names)} · {name}'})
                     totals[room] = write_record(room, name, batch / (stem + '.md'))
                 if not summarize or not any(totals.values()):
-                    progress({'percent':99,'stage':'收尾','text':f'已导出 {len(exports)} 个群，共 {records} 条有效记录'
+                    progress({'percent':99,'stage':'收尾','text':f'已导出 {len(exports)} 个会话，共 {records} 条有效记录'
                               + ('。无有效记录，跳过分析和推送。' if summarize else '')})
                     return exports
                 outdir = batch / 'Gemini复盘'
@@ -464,16 +476,17 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
             pending_reports = []
             for room_index,room in enumerate(rooms):
                 check_cancel(cancel)
+                is_group = is_group_chat(room)
                 room_start,room_span = 57+40*room_index/len(rooms),40/len(rooms)
-                progress({'percent':room_start,'group_index':room_index+1,'stage':'分群复盘' if history_batch else '导出记录','text':f'正在处理群聊 {room_index+1}/{len(rooms)}'})
+                progress({'percent':room_start,'group_index':room_index+1,'stage':'逐项复盘' if history_batch else '导出记录','text':f'正在处理会话 {room_index+1}/{len(rooms)}'})
                 previous = receipt.get(room,{})
                 if previous.get('sent'):
                     exports.extend(previous.get('files',[]))
-                    progress('该群本次定时汇总已完成，跳过重复发送')
+                    progress('该会话本次定时汇总已完成，跳过重复发送')
                     continue
                 if previous.get('report') and Path(previous['report']).is_file():
                     content = Path(previous['report']).read_text(encoding='utf-8')
-                    progress(push(secrets.get('pushplus_token',''),'群聊总结：'+display(people,room),content,cfg,progress,cancel,tracker,secrets))
+                    progress(push(secrets.get('pushplus_token',''),report_title(cfg,display(people,room),room),content,cfg,progress,cancel,tracker,secrets))
                     previous['sent'] = True
                     checkpoint()
                     exports.extend(previous['files'])
@@ -494,15 +507,17 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     summary_engine.progress_start = room_start+room_span*.05
                     summary_engine.progress_span = room_span*.88
                     partial = outdir/(label+'_分段摘要.md')
+                    focus = (f'群聊：{name}；关注人：{person or "全群"}。' if is_group else
+                             f'个人点对点对话（与 {name}）；关注人：{person or "双方"}。记录中标为“我”或“我（…）”的是本机用户本人，另一方为 {name}；请清晰区分双方各自的观点、诉求、约定与待办事项。')
                     with partial.open('w',encoding='utf-8') as saved, closing(conn.execute(
                             'SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,))) as cursor:
                         values = (r[0] for r in cursor)
-                        result = summary_engine.summarize(values, f'群聊：{name}；关注人：{person or "全群"}。',saved)
+                        result = summary_engine.summarize(values, focus, saved)
                     voice_gaps = conn.execute('SELECT count(*) FROM entries WHERE room=? AND instr(body,?)>0',
                         (room,'[语音消息：')).fetchone()[0]
                     image_gaps = conn.execute('SELECT count(*) FROM entries WHERE room=? AND instr(body,?)>0',
                         (room,'[图片：')).fetchone()[0]
-                    result = with_coverage(result,total,voice_gaps,image_gaps)
+                    result = with_coverage(result,total,voice_gaps,image_gaps,is_group=is_group)
                     actual_models = getattr(summary_engine,'actual_models',[])
                     if isinstance(actual_models,list) and actual_models:
                         result += '\n\n## 本次生成模型\n\n'+ ' → '.join(actual_models)+'\n\n（包括分段摘要与合并过程中实际使用的模型）'
@@ -515,13 +530,13 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     if history_batch:
                         progress(f'已保存 {name} 的 Gemini 复盘：{report}')
                         if push_enabled:
-                            pending_reports.append((name,report))
+                            pending_reports.append((room,name,report))
                         continue
                     receipt[room] = {'report':str(report),'files':[str(path),str(report),str(reading)],'sent':False}
                     checkpoint()
                     check_cancel(cancel)
                     progress({'percent':room_start+room_span*.94,'stage':'推送报告','text':f'正在推送：{name}'})
-                    progress(push(secrets.get('pushplus_token',''), cfg.get('report_title_prefix','群聊总结：')+name,result,cfg,progress,cancel,tracker,secrets))
+                    progress(push(secrets.get('pushplus_token',''), report_title(cfg,name,room),result,cfg,progress,cancel,tracker,secrets))
                     receipt[room]['sent'] = True
                     checkpoint()
                 elif receipt_path:
@@ -529,13 +544,13 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     checkpoint()
             if history_batch and send_reports and not push_enabled:
                 progress('未配置可用的 PushPlus 账号，本次分析报告已保存到本机，未推送手机。')
-            # A failed phone notification must not interrupt another group's analysis.
-            for index,(name,report) in enumerate(pending_reports):
+            # A failed phone notification must not interrupt another chat's analysis.
+            for index,(room,name,report) in enumerate(pending_reports):
                 check_cancel(cancel)
                 progress({'percent':97+2*index/len(pending_reports),'stage':'推送报告',
                           'group_index':index+1,'groups':len(pending_reports),
                           'text':f'正在推送 {index+1}/{len(pending_reports)} · {name}'})
-                progress(push(secrets.get('pushplus_token',''), cfg.get('report_title_prefix','群聊总结：')+name,
+                progress(push(secrets.get('pushplus_token',''), report_title(cfg,name,room),
                               report.read_text(encoding='utf-8'),cfg,progress,cancel,tracker,secrets))
             progress({'percent':99,'stage':'收尾','text':f'已生成 {len(exports)} 个文件，正在释放本地资源'})
             return exports

@@ -14,7 +14,23 @@ import lz4.block
 import zstandard
 
 LIMIT = 16 * 1024 * 1024
-NOISE = {'收到', '+1', '1', '好的', '谢谢', '好', 'ok', '[动画表情]'}
+KNOWN_TYPES = frozenset({
+    1, 3, 34, 37, 42, 43, 47, 48, 49, 50, 51, 62, 66,
+    10000, 10002, 11000, 11001, 11002,
+})
+
+
+def normalize_kind(raw_type):
+    try:
+        value = int(raw_type or 0)
+    except (TypeError, ValueError):
+        return 0
+    if 0 <= value <= 0xFFFF:
+        return value
+    base = value & 0xFFFFFFFF
+    if base in KNOWN_TYPES or 1 <= base < 100:
+        return base
+    return base & 0xFF
 
 def text_value(value):
     if not value:
@@ -157,8 +173,31 @@ def app_message(content, keyword=''):
         return '[文件] '+(name or '[文件名未提供]')
     if kind == '5':
         return f'[分享链接] {title}\n{url}'.strip()
-    labels = {'33':'小程序','36':'小程序','51':'视频号','87':'群公告','2000':'转账','2001':'转账','2003':'红包'}
-    return f'[{labels.get(kind, "应用消息")}] {title}\n{url}'.strip()
+    if kind in ('2000', '2001'):
+        fee = node_text(root, './/wcpayinfo/feedesc')
+        memo = node_text(root, './/wcpayinfo/pay_memo')
+        detail = ' · '.join(dict.fromkeys(v for v in (title, fee, memo) if v))
+        return f'[转账] {detail}'.strip()
+    if kind == '2003':
+        wish = node_text(root, './/wcpayinfo/sendertitle', './/wcpayinfo/receivertitle', './/wcpayinfo/scenetext')
+        detail = ' · '.join(dict.fromkeys(v for v in (title, wish) if v))
+        return f'[红包] {detail}'.strip()
+    if kind == '53':
+        desc = node_text(root, './/appmsg/des', 'des')
+        detail = '\n'.join(dict.fromkeys(v for v in (title, desc) if v))
+        return f'[群接龙] {detail}'.strip()
+    if kind == '87':
+        desc = node_text(root, './/appmsg/textannouncement', './/appmsg/des', 'des')
+        detail = '\n'.join(dict.fromkeys(v for v in (title, desc) if v))
+        return f'[群公告] {detail}'.strip()
+    if kind == '24':
+        desc = node_text(root, './/appmsg/des', 'des')
+        detail = ' · '.join(dict.fromkeys(v for v in (title, desc) if v))
+        return f'[笔记] {detail}'.strip()
+    labels = {'15':'位置共享','17':'位置共享','33':'小程序','36':'小程序','51':'视频号','63':'直播','88':'直播'}
+    desc = node_text(root, './/appmsg/des', 'des')
+    head = title or desc
+    return f'[{labels.get(kind, "应用消息")}] {head}\n{url}'.strip()
 
 def voice(content):
     root = xml(content)
@@ -170,8 +209,33 @@ def voice(content):
                     return '[语音转文字] '+value
     return '[语音消息：本地记录未提供转文字]'
 
-def useful(text):
-    return text.strip().casefold() not in NOISE and bool(re.search(r'[\w\u3400-\u9fff]', re.sub(r'\[[^\]]{1,8}\]', '', text)))
+def strip_inline_tags(value):
+    return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', str(value or ''))).strip()
+
+def system_message(content):
+    text = (content or '').strip()
+    if not text:
+        return ''
+    if text.startswith('<'):
+        root = xml(text)
+        if root is None:
+            return ''
+        sys_type = (root.attrib.get('type') or '').strip()
+        if sys_type in {'functionmsg', 'dynacfg', 'dynacfg_split', 'checkrevoke',
+                        'ClientCheckConsistency', 'ClientCheckHook', 'ClientCheckGetAppList',
+                        'ClientCheckGetExtInfo', 'mmchatroombarannouncememt'}:
+            return ''
+        msg = node_text(
+            root,
+            './/revokemsg/replacemsg', './/replacemsg',
+            './/pat/template', './/content_template/template',
+            './/sysmsgtemplate/content_template/template',
+            './/plain', './/content',
+        )
+        cleaned = strip_inline_tags(msg)
+        return f'[系统提示] {cleaned}' if cleaned else ''
+    cleaned = strip_inline_tags(text)
+    return f'[系统提示] {cleaned}' if cleaned else ''
 
 MAGICS = (b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n', b'GIF8', b'BM', b'RIFF')
 
@@ -274,8 +338,8 @@ class ImageReader:
                     from rapidocr_onnxruntime import RapidOCR
                     self.engine = RapidOCR()
                 result, _ = self.engine(image)
-                value = ' | '.join(str(x[1]).strip() for x in result or [])
-                output = '[图片文字] '+value if len(re.sub(r'\W', '', value)) > 8 else '[图片：未识别到超过 8 字的文字]'
+                value = ' | '.join(str(x[1]).strip() for x in result or [] if str(x[1]).strip())
+                output = '[图片文字] '+value if value else '[图片：未识别到文字]'
                 self.cache[path] = output
                 return output
             except Exception as exc:
@@ -285,6 +349,8 @@ class ImageReader:
 def render(row, people, image_reader, keyword='', use_ocr=True, voice_reader=None):
     from db_reader import display
     content = content_of(row)
+    room = str(row.get('room', '') or '')
+    is_group = room.endswith('@chatroom')
     sender_id = row.get('sender', '')
     if '\n' in content[:128]:
         head, rest = content.split('\n', 1)
@@ -293,25 +359,63 @@ def render(row, people, image_reader, keyword='', use_ocr=True, voice_reader=Non
             content = rest
     sender = display(people, sender_id)
     aliases = people.get(sender_id, {})
-    matched = match_name(keyword, sender, (sender_id, aliases.get('nick_name'), aliases.get('remark'), aliases.get('alias')))
-    kind = int(row.get('local_type', 0)) & 0xffffffff
-    if kind == 49:
+    is_self_direct = bool(room and not is_group and sender_id and sender_id != room)
+    if is_self_direct:
+        sender = '我' if sender in ('', sender_id, '未知发送人') else f'我（{sender}）'
+    candidate_names = (sender_id, aliases.get('nick_name'), aliases.get('remark'), aliases.get('alias'))
+    if is_self_direct:
+        candidate_names = (*candidate_names, '我')
+    matched = match_name(keyword, sender, candidate_names)
+    kind = normalize_kind(row.get('local_type', 0))
+    if kind == 51:
+        return None
+    if kind in (49, 11001, 11002):
         body = app_message(content, '' if matched else keyword)
+    elif kind in (10000, 10002):
+        body = system_message(content)
+        if keyword and (keyword.startswith('id=') or keyword.casefold() not in body.casefold()):
+            return None
     elif not matched:
         return None
     elif kind == 1:
-        if not useful(content):
-            return None
-        body = content
+        body = content.strip()
     elif kind == 3:
         body = image_reader.read(row['room'], content, row.get('packed_info_data')) if use_ocr else '[图片：OCR 已关闭]'
     elif kind == 34:
         body = voice(content)
         if body.startswith('[语音消息：') and voice_reader is not None:
             body = voice_reader.read(row)
+    elif kind in (43, 62):
+        body = '[视频]'
+    elif kind in (47, 11000):
+        body = '[动画表情]'
+    elif kind == 42:
+        root = xml(content)
+        card_name = (root.attrib.get('nickname') or root.attrib.get('alias') or root.attrib.get('username') or '').strip() if root is not None else ''
+        body = f'[名片] {card_name}'.strip() if card_name else '[名片]'
+    elif kind == 48:
+        root = xml(content)
+        loc = root.find('.//location') if root is not None else None
+        if loc is None and root is not None and root.tag == 'location':
+            loc = root
+        poi = (loc.attrib.get('poiname') or '').strip() if loc is not None else ''
+        addr = (loc.attrib.get('label') or '').strip() if loc is not None else ''
+        detail = ' '.join(v for v in (poi, addr) if v)
+        body = f'[位置] {detail}'.strip() if detail else '[位置]'
+    elif kind == 50:
+        root = xml(content)
+        call_msg = node_text(root, './/voipbubbledata/msg', './/voipmsg/msg', 'msg') if root is not None else ''
+        if not call_msg and content and '<' not in content:
+            cleaned = re.sub(r'[\x00-\x1f]+', ' ', content).strip()
+            if re.search(r'[\u4e00-\u9fffA-Za-z0-9]{2,}', cleaned):
+                call_msg = cleaned[:80]
+        body = f'[音视频通话] {call_msg}'.strip() if call_msg else '[音视频通话]'
     else:
-        return None
+        plain = re.sub(r'[\x00-\x1f]+', ' ', content).strip() if content and '<' not in content else ''
+        body = f'[消息类型 {kind}] {plain}'.strip()
     if not body:
         return None
     moment = datetime.fromtimestamp(row['create_time']).strftime('%Y-%m-%d %H:%M:%S')
+    if kind in (10000, 10002) and not sender_id:
+        return f'[{moment}] {body}'
     return f'[{moment}] {sender} ({sender_id or "身份未提供"}): {body}'

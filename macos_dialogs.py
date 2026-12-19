@@ -58,7 +58,7 @@ def reveal(window):
     window.lift()
 
 
-def schedule_dialog(parent, schedule, names, save):
+def schedule_dialog(parent, schedule, names, save, *, ignored_personal=0):
     from jobs import times
 
     window = dialog(parent, '定时日报设置', 550, 432, (490, 380))
@@ -74,7 +74,10 @@ def schedule_dialog(parent, schedule, names, save):
     groups = label(details, preview, text_color=T['selected_text'])
     groups.grid(row=0, column=0, sticky='w')
     Tooltip(groups, '、'.join(names[:20]) + ('…' if len(names)>20 else ''))
-    label(details, '每天按以下时间汇总过去 24 小时的全部发言人。', muted=True).grid(
+    note = '每天按以下时间汇总过去 24 小时的全部群聊发言人。'
+    if ignored_personal:
+        note += f'（已自动忽略本次勾选的 {ignored_personal} 位个人联系人）'
+    label(details, note, muted=True).grid(
         row=1, column=0, sticky='w', pady=(4,0))
 
     card = frame(window, card=True)
@@ -113,7 +116,7 @@ def schedule_dialog(parent, schedule, names, save):
     actions = frame(window)
     actions.grid(row=3, column=0, sticky='ew', padx=16, pady=(8, 10))
     actions.grid_columnconfigure(0, weight=1)
-    wrapped(actions, '保存将更新群聊、时间、图片 OCR 和语音转写设置。', muted=True, size='small_size').grid(
+    wrapped(actions, '保存将更新日报群聊、时间、图片 OCR 和语音转写设置。', muted=True, size='small_size').grid(
         row=0, column=0, sticky='ew', padx=(0, 6))
 
     def select(_=None):

@@ -97,6 +97,7 @@ class SetupTests(unittest.TestCase):
         with patch.object(gui, 'load_config', return_value=cfg), \
                 patch.object(gui, 'load_secrets', return_value={}), \
                 patch.object(gui, 'Scheduler'), \
+                patch('auto_update.start_auto_updates'), \
                 patch.object(gui.App, 'tick'), patch.object(gui.App, 'poll'), \
                 patch.object(setup, 'open_setup') as entry:
             root = ctk.CTk()
@@ -110,7 +111,7 @@ class SetupTests(unittest.TestCase):
                 self.assertIn('import_export_keys', app.ui_controls)
             finally:
                 for timer in root.tk.splitlist(root.tk.call('after', 'info')):
-                    root.after_cancel(timer)
+                    root.tk.call('after', 'cancel', timer)
                 root.destroy()
 
     def test_release_includes_wizard_and_extractor_sources(self):

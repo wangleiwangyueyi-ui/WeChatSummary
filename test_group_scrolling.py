@@ -24,8 +24,11 @@ class GroupScrollingTests(unittest.TestCase):
             try:
                 app = gui.App(root)
                 root.geometry('1100x740+0+0')
-                app.tabs.select('群聊汇总与查询')
-                groups = {f'{i:04d}@chatroom': f'测试群 {i:04d}' for i in range(815)}
+                app.tabs.select('聊天汇总与查询')
+                groups = {
+                    **{f'{i:04d}@chatroom': f'测试群 {i:04d}' for i in range(700)},
+                    **{f'wxid_person_{i:04d}': f'联系人 {i:04d}' for i in range(115)},
+                }
                 started = time.perf_counter()
                 app.set_groups((groups, {}))
                 root.update()
@@ -38,7 +41,7 @@ class GroupScrollingTests(unittest.TestCase):
                 x, y, w, h = listing.bbox(first)
                 listing.event_generate('<Button-1>', x=x+25, y=y+h//2)
                 self.assertTrue(app.selected[first].get())
-                self.assertEqual(app.selection_count.cget('text'), '已勾选 1 个群')
+                self.assertEqual(app.selection_count.cget('text'), '已勾选 1 项')
                 # Wheel events must advance exactly one three-row step, not twice.
                 listing.event_generate('<MouseWheel>', delta=-120, x=25, y=h//2)
                 root.update()
@@ -50,12 +53,13 @@ class GroupScrollingTests(unittest.TestCase):
                 scroll_ms = (time.perf_counter()-started)*1000
                 listing.yview_moveto(1)
                 root.update()
-                self.assertTrue(listing.bbox('0814@chatroom'))
+                self.assertTrue(listing.bbox('0699@chatroom') or listing.bbox('wxid_person_0114'))
                 self.assertTrue(app.selected[first].get())
-                app.search.set('测试群 0814')
+                app.search.set('联系人 0114')
                 app.draw_groups()
                 root.update()
-                self.assertEqual(listing.get_children(), ('0814@chatroom',))
+                self.assertEqual(listing.get_children(), ('wxid_person_0114',))
+                self.assertIn('[个人]', listing.item('wxid_person_0114', 'text'))
                 self.assertEqual(listing.yview()[0], 0)
                 app.search.set('不存在的群')
                 app.draw_groups()

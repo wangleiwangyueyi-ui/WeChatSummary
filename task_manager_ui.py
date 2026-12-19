@@ -3,6 +3,7 @@ from datetime import datetime
 import time
 from tkinter import messagebox
 
+from group_search import is_group_chat
 from macos_dialogs import dialog, reveal, wrapped
 from macos_theme import MACOS_THEME as T, button, frame, label
 from scheduler import next_due
@@ -14,7 +15,7 @@ TASK_NAMES = {
     'export': '仅导出记录',
     'analysis': '导出与 Gemini 分析',
     'scheduled': '定时汇总',
-    'groups': '刷新群列表',
+    'groups': '刷新聊天列表',
     'health': '检查运行状态',
     'push': '测试手机推送',
     'quota': '查询 API 额度',
@@ -66,7 +67,7 @@ def show_tasks(app):
     def open_daily():
         close()
         app.tabs.select(app.workspace)
-        if app.cfg['selected_groups']:
+        if any(is_group_chat(rid) for rid in app.cfg['selected_groups']):
             app.restore_daily_groups()
 
     edit = button(schedule_actions, '修改群聊或时间', open_daily, width=116)
@@ -138,7 +139,7 @@ def show_tasks(app):
         set_text(last_result, recent if len(recent) <= 170 else recent[:169]+'…')
 
         enabled = app.cfg['enabled']
-        count = len(app.cfg['selected_groups'])
+        count = sum(1 for rid in app.cfg['selected_groups'] if is_group_chat(rid))
         hours = app.cfg['schedule_times']
         if count:
             set_text(schedule_status, f'{"已启用" if enabled else "已暂停"} · {count} 个群 · 每天 {hours}')
@@ -153,7 +154,7 @@ def show_tasks(app):
         elif count:
             set_text(next_time, '定时汇总已暂停。')
         else:
-            set_text(next_time, '如需创建计划，请选择群聊、保存并启用。')
+            set_text(next_time, '如需创建计划，请勾选群聊、保存并启用。')
         set_text(toggle, '暂停定时计划' if enabled else '恢复定时计划')
         toggle.configure(state='normal' if enabled or count else 'disabled')
         set_text(edit, '修改群聊或时间' if count else '设置定时计划')

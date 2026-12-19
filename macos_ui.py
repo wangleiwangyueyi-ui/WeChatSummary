@@ -9,7 +9,7 @@ from motion_ui import (PhaseDots, QuotaMeter, GlassHeader, GlassTabs, bind_clear
                        copy_log, show_commands, toggle_focus)
 from task_manager_ui import show_tasks
 
-PAGES=['群聊汇总与查询','基础配置与初始化']
+PAGES=['聊天汇总与查询','基础配置与初始化']
 
 def display_group_name(name):
     """Render emoji keycap digits as readable text without changing stored names."""
@@ -25,6 +25,8 @@ class PageStack(ctk.CTkFrame):
         self.selector=None
 
     def select(self,page):
+        if page=='群聊汇总与查询' and '聊天汇总与查询' in self.pages:
+            page='聊天汇总与查询'
         name=page if isinstance(page,str) and page in self.pages else next(n for n,p in self.pages.items() if p==page)
         if self.current: self.pages[self.current].grid_remove()
         self.pages[name].grid(row=0,column=0,sticky='nsew')
@@ -293,7 +295,7 @@ def build_workspace(app):
     row=frame(card)
     row.grid(row=0,column=0,sticky='ew',padx=12,pady=(9,7))
     row.grid_columnconfigure(1,weight=1)
-    label(row,'搜索群聊',bold=True).grid(row=0,column=0,padx=(0,10))
+    label(row,'搜索聊天',bold=True).grid(row=0,column=0,padx=(0,10))
     app.search=tk.StringVar()
     app.group_search_task=None
     app.search.trace_add('write',lambda *_:queue_group_search(app))
@@ -302,10 +304,10 @@ def build_workspace(app):
     clear=action(app,row,'clear_daily','清空',lambda:None,width=48)
     clear.grid(row=0,column=2,padx=6)
     bind_clear_undo(app.search_entry,app.search,clear)
-    app.group_count=tk.StringVar(value='请刷新群列表')
+    app.group_count=tk.StringVar(value='请刷新聊天列表')
     fitted_label(row,app.group_count,width=160,size='small_size',muted=True,
         transform=lambda text:text.split('；')[0]).grid(row=0,column=3,padx=4)
-    action(app,row,'refresh_groups','刷新群列表',app.refresh_groups,width=88).grid(row=0,column=4,padx=(4,0))
+    action(app,row,'refresh_groups','刷新列表',app.refresh_groups,width=88).grid(row=0,column=4,padx=(4,0))
     restore=action(app,row,'restore_daily','载入日报群',app.restore_daily_groups,width=88)
     restore.grid(row=0,column=5,padx=(6,0))
     Tooltip(restore,'用已保存的定时日报群替换本次选择，不改变时间和发言人。')
@@ -333,7 +335,7 @@ def build_workspace(app):
     app.groups_all_box=ctk.CTkCheckBox(left,text='全选',variable=app.groups_all,width=125,
         command=lambda:select_all_groups(app),**check_style)
     app.groups_all_box.grid(row=0,column=0,sticky='w',padx=(4,0),pady=(0,2))
-    Tooltip(app.groups_all_box,'勾选或取消当前列表里的全部群聊。搜索时只更改匹配的群聊。')
+    Tooltip(app.groups_all_box,'勾选或取消当前列表里的全部会话。搜索时只更改匹配的群聊和联系人。')
     canvas=app.group_canvas=ttk.Treeview(left,show='tree',selectmode='none',style='Groups.Treeview')
     canvas.column('#0',width=200,minwidth=100,stretch=True)
     GroupNameTip(canvas)
@@ -365,7 +367,7 @@ def build_workspace(app):
     selected_panel.grid_propagate(False)
     selected_panel.grid_columnconfigure(0,weight=1)
     selected_panel.grid_rowconfigure(3,weight=1)
-    app.selected_groups_title=label(selected_panel,'已选群聊 · 0',size='section_size',bold=True)
+    app.selected_groups_title=label(selected_panel,'已选聊天 · 0',size='section_size',bold=True)
     app.selected_groups_title.grid(row=0,column=0,columnspan=2,sticky='w',padx=12,pady=(6,0))
     label(selected_panel,'仅调整本次名单，不影响定时日报',size='small_size',muted=True).grid(
         row=1,column=0,columnspan=2,sticky='w',padx=12,pady=(0,3))
@@ -378,7 +380,7 @@ def build_workspace(app):
     app.selected_groups_all_box=ctk.CTkCheckBox(selection_tools,text='全选',variable=app.selected_groups_all,
         command=lambda:select_all_group_removals(app),width=64,**check_style)
     app.selected_groups_all_box.pack(side='left')
-    Tooltip(app.selected_groups_all_box,'勾选右侧全部群聊，点击“删除所选”后才会移出本次名单。')
+    Tooltip(app.selected_groups_all_box,'勾选右侧全部会话，点击“删除所选”后才会移出本次名单。')
     app.selected_groups_delete=button(selection_tools,'删除所选',lambda:remove_selected_groups(app),
                                       width=remove_width,height=26,corner_radius=6)
     app.selected_groups_delete.pack(side='right')
@@ -414,8 +416,8 @@ def build_workspace(app):
     actions.grid(row=2,column=0,sticky='ew',padx=12,pady=8)
     app.focus_button=action(app,actions,'focus_mode','专注',lambda:toggle_focus(app),width=76)
     app.focus_button.pack(side='left',padx=(0,8))
-    Tooltip(app.focus_button,'收起顶部概览，留出更多空间给群列表')
-    app.selection_count=label(actions,'已勾选 0 个群',size='small_size',fg_color=t['selected_bg'],
+    Tooltip(app.focus_button,'收起顶部概览，留出更多空间给聊天列表')
+    app.selection_count=label(actions,'已勾选 0 项',size='small_size',fg_color=t['selected_bg'],
         text_color=t['selected_text'],corner_radius=t['pill_radius'])
     app.selection_count.pack(side='left',ipadx=8)
     app.group_count.trace_add('write',lambda *_:refresh_selection(app))
@@ -424,10 +426,10 @@ def build_workspace(app):
     analyze=action(app,actions,'export_summary','导出记录 + 分析 + 推送手机',
                    lambda:app.custom(True),primary=True,width=202)
     analyze.pack(side='right')
-    Tooltip(analyze,'确认后按群保存记录，由 Gemini 分别分析，再把分析报告推送到手机。')
+    Tooltip(analyze,'确认后按群聊或联系人分别保存记录，由 Gemini 分析，再把分析报告推送到手机。')
     local=action(app,actions,'export_only','仅导出记录',lambda:app.custom(False),width=96)
     local.pack(side='right',padx=(6,6))
-    Tooltip(local,'每个群保存一份本地文件，不调用 Gemini，不推送手机。')
+    Tooltip(local,'每个群聊或联系人保存一份本地文件，不调用 Gemini，不推送手机。')
     app.quick('过去24小时')
     app.start.trace_add('write',app.date_edited)
     app.end.trace_add('write',app.date_edited)
@@ -625,7 +627,7 @@ def refresh_selection(app):
     app.groups_all.set(bool(listed) and selected_ids.issuperset(listed))
     app.groups_all_box.configure(text='全选搜索结果' if app.search.get().strip() else '全选',
                                  state='normal' if listed else 'disabled')
-    app.selection_count.configure(text=f'已勾选 {count} 个群')
+    app.selection_count.configure(text=f'已勾选 {count} 项')
     for key in ('export_only','export_summary'):
         app.ui_controls[key].configure(state='normal' if count else 'disabled')
     app.selected_groups_marked.intersection_update(selected_ids)
@@ -638,13 +640,13 @@ def refresh_selection(app):
     if snapshot==app.selected_groups_snapshot:
         return
     app.selected_groups_snapshot=snapshot
-    app.selected_groups_title.configure(text=f'已选群聊 · {count}')
+    app.selected_groups_title.configure(text=f'已选聊天 · {count}')
     view=app.selected_groups_view
     position=view.yview()[0]
     focused=view.focus()
     view.delete(*view.get_children())
     if not chosen:
-        view.insert('','end',text='在左侧勾选群聊')
+        view.insert('','end',text='在左侧勾选群聊或联系人')
     from collections import Counter
     names=Counter(name for _,name in chosen)
     for index,(rid,name) in enumerate(chosen,1):
@@ -688,7 +690,7 @@ def remove_selected_groups(app,group_ids=None):
             app.group_canvas.item(rid,image=app.root._group_check_icons[0])
     refresh_selection(app)
     if removed:
-        app.status.set(f'已从本次选择移除 {removed} 个群，定时日报未更改。')
+        app.status.set(f'已从本次选择移除 {removed} 项聊天，定时日报未更改。')
     return 'break'
 
 def search_box(app,parent,variable,name,callback):
@@ -700,5 +702,5 @@ def search_box(app,parent,variable,name,callback):
     field.bind('<FocusOut>',lambda _:box.configure(border_color=MACOS_THEME['border_input']),add='+')
     action(app,box,name,'🔍',callback,width=28,height=26,border_width=0,text_color=MACOS_THEME['primary']).grid(row=0,column=1,padx=(0,7))
     field.bind('<Return>',lambda _:callback())
-    Tooltip(field,'输入即筛选；也可点击放大镜或按 Enter。')
+    Tooltip(field,'直接输入群名、联系人备注、昵称、微信号或标识筛选；也可点击放大镜或按 Enter。')
     return field

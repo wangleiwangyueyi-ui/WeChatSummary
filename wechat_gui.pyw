@@ -15,8 +15,8 @@ from macos_theme import MACOS_THEME
 import macos_ui
 from tkinter import ttk, messagebox, filedialog
 from secure_store import BASE, load_config, save_config, load_secrets, save_secrets, safe_error, load_database_key_backup
-from db_reader import contacts, latest_update, verify_database_keys
-from group_search import group_catalog, matching_groups, month_before
+from db_reader import active_sessions, attachment_chat_hashes, contacts, latest_update, verify_database_keys
+from group_search import group_catalog, is_group_chat, matching_groups, month_before
 from jobs import times, due_slots, extract, push, Cancelled, export_directory, plan_text
 from scheduler import Scheduler
 from app_info import APP_NAME, TAGLINE
@@ -83,7 +83,7 @@ class ReportProgress:
             remaining=self.estimate-elapsed if self.estimate is not None else 0
             clock+='    '+('预计剩余 '+duration(max(1,round(remaining))) if remaining>0 else '剩余时间估算中')
             if c.get('group_index') and c.get('groups'):
-                stage+=f' · 第 {c["group_index"]}/{c["groups"]} 群'
+                stage+=f' · 第 {c["group_index"]}/{c["groups"]} 项'
         if 'records' in c:
             records=f'有效记录共 {c["records"]:,} 条'
         elif 'scanned' in c:
@@ -112,6 +112,7 @@ class App:
         self.show_event = None
         self.groups = {}
         self.group_aliases = {}
+        self.active_personal = None
         self.selected = {}
         self.group_layout_task = None
         self.scroll_targets = []
@@ -161,7 +162,8 @@ class App:
 
     def refresh_banner(self):
         enabled = self.cfg['enabled']
-        count = len(self.cfg['selected_groups'])
+        saved_groups = {rid: name for rid, name in self.cfg['selected_groups'].items() if is_group_chat(rid)}
+        count = len(saved_groups)
         self.ui_controls['restore_daily'].configure(state='normal' if count else 'disabled')
         self.toggle.configure(text='暂停定时计划' if enabled else '恢复定时计划' if count else '启用定时计划')
         if count:
@@ -172,8 +174,9 @@ class App:
 
     def pause(self):
         enabling = not self.cfg['enabled']
-        if enabling and (not self.cfg['selected_groups'] or not self.secrets.get('db_keys') or not any(a.get('enabled',True) for a in accounts(self.cfg,self.secrets,'gemini'))):
-            messagebox.showinfo('尚未配置完成','请先完成数据库初始化、填写 Gemini Key，并选择群聊保存。')
+        saved_groups = {rid: name for rid, name in self.cfg['selected_groups'].items() if is_group_chat(rid)}
+        if enabling and (not saved_groups or not self.secrets.get('db_keys') or not any(a.get('enabled',True) for a in accounts(self.cfg,self.secrets,'gemini'))):
+            messagebox.showinfo('尚未配置完成','请先完成数据库初始化、填写 Gemini Key，并选择群聊保存定时日报。')
             return
         self.cfg['enabled'] = enabling
         if enabling:
@@ -203,9 +206,9 @@ class App:
         return tuple(rid for rid, flag in self.selected.items() if rid in self.groups and flag.get())
 
     def restore_daily_groups(self):
-        saved = self.cfg['selected_groups']
+        saved = {rid: name for rid, name in self.cfg['selected_groups'].items() if is_group_chat(rid)}
         if not saved or not self.groups:
-            self.status.set('请先刷新群列表并确认已保存定时日报。')
+            self.status.set('请先刷新列表并确认已保存定时日报群。')
             return
         for rid, flag in self.selected.items():
             flag.set(rid in saved)
@@ -218,17 +221,22 @@ class App:
 
     def edit_schedule(self):
         from macos_dialogs import schedule_dialog
-        rooms = self.checked_rooms()
+        checked = self.checked_rooms()
+        rooms = tuple(rid for rid in checked if is_group_chat(rid))
         if not rooms:
-            messagebox.showinfo('定时日报设置','请先勾选至少一个群聊，或点击“载入日报群”恢复已保存的名单。',parent=self.root)
+            msg = ('定时日报仅支持群聊，不包含个人联系人。请先勾选至少一个群聊，或点击“载入日报群”。'
+                   if checked else '请先勾选至少一个群聊，或点击“载入日报群”恢复已保存的名单。')
+            messagebox.showinfo('定时日报设置', msg, parent=self.root)
             return
+        ignored_personal = len(checked) - len(rooms)
         names = [macos_ui.display_group_name(self.groups[rid]) for rid in rooms]
-        return schedule_dialog(self.root, self.schedule, names, self.save_daily)
+        return schedule_dialog(self.root, self.schedule, names, self.save_daily, ignored_personal=ignored_personal)
 
     def save_daily(self, schedule=None):
         try:
+            group_rooms = [rid for rid in self.checked_rooms() if is_group_chat(rid)]
             cfg = dict(self.cfg, schedule_times=', '.join(times(self.schedule.get() if schedule is None else schedule)),
-                       selected_groups={rid:self.groups[rid] for rid in self.checked_rooms()},
+                       selected_groups={rid:self.groups[rid] for rid in group_rooms},
                        enable_image_ocr=self.ocr.get(), enable_voice_asr=self.asr.get())
             save_config(cfg)
             self.cfg = cfg
@@ -263,7 +271,7 @@ class App:
             if newcfg['wechat_dir'] != self.cfg['wechat_dir']:
                 self.offline_export_keys = None
             self.cfg,self.secrets = newcfg,secret
-            self.status.set('基础参数已保存。可点击“刷新群列表”验证。')
+            self.status.set('基础参数已保存。可点击“刷新列表”验证。')
             self.key_status.set(f'本机已保存数据库密钥：{len(secret.get("db_keys",{}))} 个')
             refresh_usage(self)
             return True
@@ -288,7 +296,7 @@ class App:
             messagebox.showerror('凭据验证失败', safe_error(exc, self.secrets), parent=self.root)
             return
         messagebox.showinfo('数据库凭据已验证',
-                            '请选择群聊与时间范围，再点击“仅导出记录”。凭据将用于下一次本地导出，并随任务结束清除。',
+                            '请选择群聊或联系人与时间范围，再点击“仅导出记录”。凭据将用于下一次本地导出，并随任务结束清除。',
                             parent=self.root)
 
     def check_export_sources(self):
@@ -357,7 +365,7 @@ class App:
         self.task_kind = kind
         self.task_started = time.monotonic()
         self.progress_value.set(0)
-        self.progress_stage = {'job':'本地预检','export':'本地导出','scheduled':'定时任务本地预检','groups':'刷新群列表',
+        self.progress_stage = {'job':'本地预检','export':'本地导出','scheduled':'定时任务本地预检','groups':'刷新聊天列表',
                                'health':'检查运行状态','push':'测试手机推送','quota':'查询 API 额度'}.get(kind,'正在执行')
         self.progress_text.set(self.progress_stage+' · 约 0%')
         determinate = kind in ('job','export','analysis','scheduled')
@@ -421,42 +429,83 @@ class App:
         return decision.get('approved',False) and not self.cancel.is_set()
 
     def refresh_groups(self):
+        import hashlib
         self.secrets = load_secrets()
         cfg,secret = copy.deepcopy(self.cfg),copy.deepcopy(self.secrets)
-        self.launch(lambda:group_catalog(contacts(cfg,secret,self.cancel)), 'groups')
+        keep = tuple(rid for rid in cfg.get('selected_groups', ()) if is_group_chat(rid))
+        def load_catalog():
+            people = contacts(cfg, secret, self.cancel)
+            sessions = active_sessions(cfg, secret, self.cancel)
+            chats, aliases = group_catalog(people, sessions, keep)
+            attach_md5 = attachment_chat_hashes(cfg)
+            active = {
+                uid for uid in chats
+                if not is_group_chat(uid) and (
+                    uid in sessions
+                    or uid == 'filehelper'
+                    or hashlib.md5(uid.encode()).hexdigest() in attach_md5
+                )
+            }
+            return chats, aliases, active
+        self.launch(load_catalog, 'groups')
 
     def set_groups(self, catalog):
-        self.groups, self.group_aliases = catalog
+        if len(catalog) == 3:
+            self.groups, self.group_aliases, self.active_personal = catalog
+        else:
+            self.groups, self.group_aliases = catalog
+            self.active_personal = None
+        saved_groups = {rid for rid in self.cfg['selected_groups'] if is_group_chat(rid)}
         for rid in self.groups:
             if rid not in self.selected:
-                self.selected[rid] = tk.BooleanVar(value=rid in self.cfg['selected_groups'])
+                self.selected[rid] = tk.BooleanVar(value=rid in saved_groups)
         self.draw_groups()
 
     def group_label(self, rid, name):
         other_names = [value for value in self.group_aliases.get(rid, []) if value != name]
-        return macos_ui.display_group_name(name + ('（群名：' + ' / '.join(other_names) + '）' if other_names else ''))
+        kind_label = '群名' if is_group_chat(rid) else '昵称'
+        return macos_ui.display_group_name(name + (f'（{kind_label}：' + ' / '.join(other_names) + '）' if other_names else ''))
 
     def draw_groups(self):
         if self.group_search_task is not None:
             self.root.after_cancel(self.group_search_task)
             self.group_search_task = None
-        matches = matching_groups(self.groups,self.group_aliases,self.search.get())
+        query = self.search.get()
+        if not query.strip() and self.active_personal is not None:
+            visible_pool = {
+                rid: name for rid, name in self.groups.items()
+                if is_group_chat(rid) or rid in self.active_personal or self.selected[rid].get()
+            }
+        else:
+            visible_pool = self.groups
+        matches = matching_groups(visible_pool, self.group_aliases, query)
         listing = self.group_canvas
         visible_ids = {rid for rid, _ in matches}
         removed = set(listing.get_children()) - visible_ids
         if removed:
             listing.delete(*removed)
         for index, (rid, name) in enumerate(matches):
-            text = f'  {self.group_label(rid,name)}  ({rid})'
+            tag = '[群聊]' if is_group_chat(rid) else '[个人]'
+            text = f'  {tag} {self.group_label(rid,name)}  ({rid})'
             image = self.root._group_check_icons[int(self.selected[rid].get())]
             if listing.exists(rid):
                 listing.item(rid,text=text,image=image)
                 listing.move(rid,'',index)
             else:
                 listing.insert('',index,iid=rid,text=text,image=image)
-        self.group_count.set(f'显示 {len(matches)} / {len(self.groups)} 个群；搜索不会取消已勾选的群')
+        group_total = sum(1 for uid in self.groups if is_group_chat(uid))
+        person_total = len(self.groups) - group_total
+        if self.active_personal is not None and person_total > len(self.active_personal) and not query.strip():
+            shown_personal = len(visible_pool) - group_total
+            self.group_count.set(
+                f'显示 {len(matches)} 项（群 {group_total} · 常聊个人 {shown_personal}）；输入名称可搜全部 {person_total} 位好友'
+            )
+        else:
+            self.group_count.set(
+                f'显示 {len(matches)} / {len(self.groups)} 项（群聊 {group_total} · 个人 {person_total}）；搜索不会取消已勾选项'
+            )
         if not matches:
-            text = '没有匹配的群，请换个关键词或刷新群列表。' if self.groups else '尚未读取群聊，请点击“刷新群列表”。'
+            text = '没有匹配的群聊或联系人，请换个关键词或刷新列表。' if self.groups else '尚未读取聊天列表，请点击“刷新列表”。'
             listing.insert('','end',iid='__empty_groups__',text=text)
         self.reset_group_scroll()
 
@@ -532,7 +581,7 @@ class App:
             from history_selectors import participant_filter
             rooms = self.checked_rooms()
             if not rooms:
-                raise ValueError('请先在左侧勾选一个或多个群聊')
+                raise ValueError('请先在左侧勾选一个或多个群聊或联系人')
             start, end = self.update_range_dates()
             self.run_extract(list(rooms),start,end,participant_filter(self),summarize,
                              history_batch=True,send_reports=summarize)
@@ -597,7 +646,8 @@ class App:
                 self.status.set('等待微信启动和同步；错过的定时任务已保留')
                 self.root.after(10000,self.tick)
                 return
-            job = self.scheduler.prepare(datetime.now(),self.cfg['schedule_times'],self.cfg['selected_groups'])
+            scheduled_groups = {rid: name for rid, name in self.cfg['selected_groups'].items() if is_group_chat(rid)}
+            job = self.scheduler.prepare(datetime.now(),self.cfg['schedule_times'],scheduled_groups)
             if job:
                 cfg,secret = copy.deepcopy(self.cfg),load_secrets()
                 cfg['scheduled_job_id'] = job['id']
@@ -694,7 +744,12 @@ class App:
                 task,result = value
                 if task == 'groups':
                     self.set_groups(result)
-                    msg = f'群列表读取成功：{len(self.groups)} 个群'
+                    group_total = sum(1 for uid in self.groups if is_group_chat(uid))
+                    person_total = len(self.groups) - group_total
+                    if self.active_personal is not None and person_total > len(self.active_personal):
+                        msg = f'列表读取成功：{group_total} 个群聊 + {len(self.active_personal)} 位常聊联系人（输入名称可搜全部 {person_total} 位好友）'
+                    else:
+                        msg = f'列表读取成功：共 {len(self.groups)} 项（{group_total} 个群聊、{person_total} 位联系人）'
                 elif task == 'health':
                     if result == 'alert_sent':
                         self.cfg.pop('pending_alert',None)
@@ -738,7 +793,7 @@ class App:
             if kind == 'done':
                 self.progress_bar.set_state('done')
                 self.progress_value.set(100)
-                completed = {'groups':'群列表读取完成','health':'状态检查完成','push':'测试推送已提交','quota':'额度查询完成'}.get(task,'任务已完成')
+                completed = {'groups':'聊天列表读取完成','health':'状态检查完成','push':'测试推送已提交','quota':'额度查询完成'}.get(task,'任务已完成')
                 self.progress_text.set(completed+' · 100%')
             else:
                 self.progress_bar.set_state('idle' if kind == 'cancel' else 'error')

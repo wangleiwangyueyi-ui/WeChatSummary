@@ -161,7 +161,7 @@ def history_participants(cfg, secrets, room, cancel):
 def participant_dialog(app):
     rooms = app.checked_rooms()
     if not rooms:
-        messagebox.showinfo('选择群聊', '请先在左侧勾选一个或多个群聊。', parent=app.root)
+        messagebox.showinfo('选择会话', '请先在左侧勾选一个或多个群聊或联系人。', parent=app.root)
         return
     if app.busy:
         messagebox.showinfo('任务进行中', '请等当前任务结束后加载发言人。', parent=app.root)
@@ -170,7 +170,7 @@ def participant_dialog(app):
     if existing is not None and existing.winfo_exists():
         existing.lift()
         return
-    window = app.participant_window = dialog(app.root, f'选择发言人 · 已选 {len(rooms)} 个群', 760, 530, (600, 430))
+    window = app.participant_window = dialog(app.root, f'选择发言人 · 已选 {len(rooms)} 个会话', 760, 530, (600, 430))
     window.grid_rowconfigure(2, weight=1)
     query = tk.StringVar()
     search = search_entry(window, query, placeholder_text='搜索昵称、备注或微信标识')
@@ -203,7 +203,7 @@ def participant_dialog(app):
         chosen = listing.selection()
         if chosen:
             if app.checked_rooms() != rooms:
-                messagebox.showinfo('群聊已切换', '请重新打开当前群聊的发言人列表。', parent=window)
+                messagebox.showinfo('会话已切换', '请重新打开当前所选会话的发言人列表。', parent=window)
                 close()
                 return
             name, nickname, uid = listing.item(chosen[0], 'values')

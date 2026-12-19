@@ -33,13 +33,14 @@ class HistoryBatchUI(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         cfg = copy.deepcopy(DEFAULT)
-        cfg['selected_groups'] = {'other': '日常群'}
+        cfg['selected_groups'] = {'other@chatroom': '日常群'}
         stack.enter_context(patch.object(gui, 'load_config', return_value=cfg))
         stack.enter_context(patch.object(gui, 'load_secrets', return_value={}))
         stack.enter_context(patch.object(gui.App, 'poll'))
         stack.enter_context(patch.object(gui.App, 'tick'))
         stack.enter_context(patch('auto_update.start_auto_updates'))
         self.error = stack.enter_context(patch.object(gui.messagebox, 'showerror'))
+        self.info = stack.enter_context(patch.object(gui.messagebox, 'showinfo'))
         self.save = stack.enter_context(patch.object(gui, 'save_config'))
         self.extract = stack.enter_context(patch.object(gui, 'extract', return_value=True))
         self.launch = stack.enter_context(patch.object(gui.App, 'launch', side_effect=lambda task,kind:task()))
@@ -51,7 +52,8 @@ class HistoryBatchUI(unittest.TestCase):
         stack.callback(cleanup)
         app = self.app = gui.App(root)
         app.tabs.select('群聊汇总与查询')
-        app.set_groups(({'one':'测试甲','two':'测试乙','three':'设计群','other':'日常群'},{}))
+        app.set_groups(({'one@chatroom':'测试甲','two@chatroom':'测试乙','three@chatroom':'设计群',
+                         'other@chatroom':'日常群','wxid_person':'私聊客户'},{}))
         root.update()
 
     def toggle(self,rid):
@@ -65,23 +67,23 @@ class HistoryBatchUI(unittest.TestCase):
     def test_live_selection_and_query_scope(self):
         app = self.app
         self.assertEqual(len(app.tabs.pages),2)
-        self.toggle('other')
-        self.toggle('one')
+        self.toggle('other@chatroom')
+        self.toggle('one@chatroom')
         app.ui_controls['export_summary'].invoke()
         args = self.extract.call_args.args
-        self.assertEqual(args[2],['one'])
+        self.assertEqual(args[2],['one@chatroom'])
         self.assertEqual(args[4]-args[3],timedelta(hours=24))
         self.assertLess(datetime.now()-args[4],timedelta(seconds=5))
         self.assertEqual(args[5:7],('',True))
         self.assertTrue(self.extract.call_args.kwargs['send_reports'])
         app.search.set('测试')
         app.draw_groups()
-        self.toggle('two')
+        self.toggle('two@chatroom')
         app.search.set('设计')
         app.draw_groups()
-        self.toggle('three')
+        self.toggle('three@chatroom')
         self.assertEqual(app.checked_rooms(),
-                         ('one','two','three'))
+                         ('one@chatroom','two@chatroom','three@chatroom'))
         app.start.set('2026-11-01 10:01')
         app.end.set('2026-11-02 22:30')
         self.assertEqual(app.range_mode,'自定义')
@@ -93,15 +95,15 @@ class HistoryBatchUI(unittest.TestCase):
         for name,summary in [('export_only',False),('export_summary',True)]:
             app.ui_controls[name].invoke()
             args = self.extract.call_args
-            self.assertEqual(args.args[2:7],(['one','two','three'],datetime(2026,11,1,10,1),
+            self.assertEqual(args.args[2:7],(['one@chatroom','two@chatroom','three@chatroom'],datetime(2026,11,1,10,1),
                                              datetime(2026,11,2,22,30,59),'id=user1',summary))
             self.assertEqual(args.kwargs,dict(history_batch=True,send_reports=summary))
             self.assertFalse(args.args[0]['enable_voice_asr'])
             self.assertFalse(args.args[0]['enable_image_ocr'])
-        self.assertEqual(app.cfg['selected_groups'],{'other':'日常群'})
+        self.assertEqual(app.cfg['selected_groups'],{'other@chatroom':'日常群'})
         self.save.assert_not_called()
         app.ui_controls['restore_daily'].invoke()
-        self.assertEqual(app.checked_rooms(),('other',))
+        self.assertEqual(app.checked_rooms(),('other@chatroom',))
         self.assertEqual(app.person.get(),'张三 | user1')
         self.assertEqual(app.start.get(),'2026-11-01 10:01')
         app.ui_controls['clear_person'].invoke()
@@ -119,25 +121,31 @@ class HistoryBatchUI(unittest.TestCase):
         app.custom(False)
         self.error.assert_called_once()
         self.extract.assert_not_called()
-        self.toggle('other')
+        self.toggle('other@chatroom')
         app.quick('过去24小时')
         for key in ('export_only','export_summary'):
             self.assertEqual(app.ui_controls[key].cget('state'),'disabled')
         app.custom(True)
         self.extract.assert_not_called()
-        self.toggle('two')
+        # Checking only a personal contact must NOT open daily schedule settings.
+        self.toggle('wxid_person')
+        app.ui_controls['schedule_times'].invoke()
+        self.info.assert_called_once()
+        self.assertIn('仅支持群聊', self.info.call_args.args[1])
+        self.toggle('two@chatroom')
         app.person.set('李四')
         app.ui_controls['schedule_times'].invoke()
         self.root.update()
         dialog = self.root.grab_current()
         next(b for b in descendants(dialog,ctk.CTkButton) if b.cget('text')=='取消').invoke()
         self.save.assert_not_called()
-        self.assertEqual(app.cfg['selected_groups'],{'other':'日常群'})
+        self.assertEqual(app.cfg['selected_groups'],{'other@chatroom':'日常群'})
         app.ui_controls['schedule_times'].invoke()
         self.root.update()
         dialog = self.root.grab_current()
         next(b for b in descendants(dialog,ctk.CTkButton) if b.cget('text')=='保存定时日报').invoke()
-        self.assertEqual(self.save.call_args.args[0]['selected_groups'],{'two':'测试乙'})
+        # Daily schedule must save ONLY the group chat and ignore wxid_person!
+        self.assertEqual(self.save.call_args.args[0]['selected_groups'],{'two@chatroom':'测试乙'})
         self.assertEqual(app.person.get(),'李四')
         self.assertNotIn('person',app.cfg)
 
@@ -238,7 +246,7 @@ class HistoryBatchUI(unittest.TestCase):
         grip.event_generate('<ButtonRelease-1>',x=4,y=10)
         self.root.update()
         self.assertAlmostEqual(panel.winfo_width(),220*scale,delta=2)
-        self.assertEqual(app.checked_rooms(),('other',))
+        self.assertEqual(app.checked_rooms(),('other@chatroom',))
         self.assertLess(app.selected_groups_all_box.winfo_rootx()+app.selected_groups_all_box.winfo_width(),
                         app.selected_groups_delete.winfo_rootx())
         for timestamp in [3000,3070]:
@@ -283,8 +291,8 @@ class BatchFiles(unittest.TestCase):
         self.addCleanup(stack.close)
         self.folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.cfg = dict(DEFAULT, export_dir=str(self.folder), wechat_dir='mock')
-        people = {'one':dict(nick_name='上海群',remark='本地备注'), 'two':dict(nick_name='上海群'),
-                  'three':dict(nick_name='设计/交流')}
+        people = {'one@chatroom':dict(nick_name='上海群',remark='本地备注'), 'two@chatroom':dict(nick_name='上海群'),
+                  'three@chatroom':dict(nick_name='设计/交流')}
         self.rooms = list(people)
         self.rows = [dict(room=rid,server_id=1,create_time=100,body='only-'+rid) for rid in self.rooms]
         for name in ('verify_database_keys','ImageReader','VoiceReader','UsageTracker'):
@@ -327,7 +335,7 @@ class BatchFiles(unittest.TestCase):
 
     def test_progress_counts_unique_effective_records(self):
         self.rows.extend([self.rows[0]]*201)
-        self.rows.append(dict(room='one',server_id=3,create_time=110,body=''))
+        self.rows.append(dict(room='one@chatroom',server_id=3,create_time=110,body=''))
         self.run_batch(False)
         updates=[item for item in self.progress if isinstance(item,dict)]
         self.assertEqual(self.plan['records'],3)
@@ -339,10 +347,81 @@ class BatchFiles(unittest.TestCase):
 
     def test_independent_analysis_and_no_push(self):
         files = self.run_batch(True)
-        self.assertEqual(self.calls,[['only-one'],['only-two'],['only-three']])
+        self.assertEqual(self.calls,[['only-one@chatroom'],['only-two@chatroom'],['only-three@chatroom']])
         self.assertEqual(self.plan['pushplus_estimate'],0)
         self.assertEqual(len([p for p in files if p.endswith('_复盘.md')]),3)
         self.push.assert_not_called()
+
+    def test_personal_and_mixed_chat_export_analysis_and_push(self):
+        import message_parser
+        people = {
+            'team@chatroom': {'nick_name': '项目协作群', 'remark': '置顶群'},
+            'wxid_zhang': {'nick_name': '🍀老张', 'remark': '客户张总'},
+            'wxid_me': {'nick_name': 'Boyce'},
+        }
+        raw_rows = [
+            dict(room='team@chatroom', server_id=10, create_time=1700000000, local_type=1,
+                 sender='wxid_zhang', message_content='好的'),
+            dict(room='team@chatroom', server_id=11, create_time=1700000005, local_type=1,
+                 sender='wxid_zhang', message_content='[强]'),
+            dict(room='team@chatroom', server_id=12, create_time=1700000010, local_type=1,
+                 sender='wxid_zhang', message_content='周五上午评审新方案'),
+            dict(room='team@chatroom', server_id=13, create_time=1700000020, local_type=42,
+                 sender='wxid_zhang', message_content='<msg nickname="法务李律师" username="wxid_lawyer"/>'),
+            dict(room='team@chatroom', server_id=14, create_time=1700000030, local_type=48,
+                 sender='wxid_zhang', message_content='<msg><location poiname="陆家嘴中心" label="浦东南路899号"/></msg>'),
+            dict(room='team@chatroom', server_id=15, create_time=1700000040, local_type=49,
+                 sender='wxid_zhang', message_content='<msg><appmsg><type>2003</type><title>微信红包</title>'
+                 '<wcpayinfo><sendertitle>开工大吉</sendertitle></wcpayinfo></appmsg></msg>'),
+            dict(room='team@chatroom', server_id=16, create_time=1700000050, local_type=10002,
+                 sender='', message_content='<sysmsg type="revokemsg"><revokemsg><replacemsg>"老张" 撤回了一条消息</replacemsg></revokemsg></sysmsg>'),
+            dict(room='wxid_zhang', server_id=20, create_time=1700000100, local_type=1,
+                 sender='wxid_me', message_content='明天下午三点签约可以吗？'),
+            dict(room='wxid_zhang', server_id=21, create_time=1700000120, local_type=1,
+                 sender='wxid_zhang', message_content='好的'),
+            dict(room='wxid_zhang', server_id=22, create_time=1700000140, local_type=49,
+                 sender='wxid_zhang', message_content='<msg><appmsg><type>2000</type><title>微信转账</title>'
+                 '<wcpayinfo><feedesc>￥5,000.00</feedesc><pay_memo>合同定金</pay_memo></wcpayinfo></appmsg></msg>'),
+            dict(room='wxid_zhang', server_id=23, create_time=1700000160, local_type=48,
+                 sender='wxid_zhang', message_content='<msg><location poiname="虹桥会议中心" label="申虹路666号"/></msg>'),
+            dict(room='wxid_zhang', server_id=24, create_time=1700000180, local_type=50,
+                 sender='wxid_me', message_content='<msg><voipbubbledata><msg>通话时长 12:35</msg></voipbubbledata></msg>'),
+        ]
+        focuses = []
+        def capture_summarize(values, focus, saved):
+            chunk = list(values)
+            self.calls.append(chunk)
+            focuses.append(focus)
+            return '复盘结果'
+        self.engine.return_value.summarize.side_effect = capture_summarize
+        with patch.object(jobs, 'contacts', return_value=people), \
+             patch.object(jobs, 'messages', return_value=raw_rows), \
+             patch.object(jobs, 'render', side_effect=message_parser.render):
+            self.rooms = ['team@chatroom', 'wxid_zhang']
+            files = [Path(p) for p in self.run_batch(True, phone=True)]
+        raw_files = [p for p in files if not p.name.endswith(('_复盘.md', '_阅读版.html'))]
+        self.assertEqual([p.name for p in raw_files], ['项目协作群.md', '客户张总.md'])
+        group_md = raw_files[0].read_text(encoding='utf-8')
+        direct_md = raw_files[1].read_text(encoding='utf-8')
+        self.assertIn('群标识：team@chatroom', group_md)
+        self.assertIn('客户张总 (wxid_zhang): 好的', group_md)
+        self.assertIn('客户张总 (wxid_zhang): [强]', group_md)
+        self.assertIn('周五上午评审新方案', group_md)
+        self.assertIn('[名片] 法务李律师', group_md)
+        self.assertIn('[位置] 陆家嘴中心 浦东南路899号', group_md)
+        self.assertIn('[红包] 微信红包 · 开工大吉', group_md)
+        self.assertIn('[系统提示] "老张" 撤回了一条消息', group_md)
+        self.assertIn('会话标识：wxid_zhang（个人对话）', direct_md)
+        self.assertIn('我（Boyce） (wxid_me): 明天下午三点签约可以吗？', direct_md)
+        self.assertIn('客户张总 (wxid_zhang): 好的', direct_md)
+        self.assertIn('[转账] 微信转账 · ￥5,000.00 · 合同定金', direct_md)
+        self.assertIn('[位置] 虹桥会议中心 申虹路666号', direct_md)
+        self.assertIn('[音视频通话] 通话时长 12:35', direct_md)
+        self.assertTrue(any('个人点对点对话（与 客户张总）' in f for f in focuses))
+        direct_report = next(p for p in files if p.name == '客户张总_复盘.md').read_text(encoding='utf-8')
+        self.assertIn('对话双方的陈述和数字未作外部核实', direct_report)
+        push_titles = [call.args[1] for call in self.push.call_args_list]
+        self.assertEqual(push_titles, ['群聊总结：项目协作群', '私聊总结：客户张总'])
 
     def test_empty_room_and_optional_phone(self):
         self.rows.pop()
