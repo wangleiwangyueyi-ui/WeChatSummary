@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import time
 from db_reader import snapshot, storage
 from secure_store import BASE, atomic_bytes, protect, safe_error
 from app_paths import MODEL_DIR
@@ -15,9 +16,12 @@ class VoiceReader:
         self.stack = ExitStack()
         self.connections = {}
         self.recognizer = None
+        self.next_notice = 0
         self.cache_path = BASE/'voice_cache.dpapi'
         self.cache = {}
-        if self.cache_path.exists():
+        self.pending = 0
+        self.cache_warning = False
+        if cfg.get('enable_voice_asr', True) and self.cache_path.exists():
             try:
                 self.cache = json.loads(protect(self.cache_path.read_bytes(), True))
             except (OSError, ValueError):
@@ -25,6 +29,29 @@ class VoiceReader:
 
     def close(self):
         self.stack.close()
+        self.flush_cache()
+
+    def remember(self, digest, value):
+        self.cache[digest] = value
+        while len(self.cache) > 5000:
+            self.cache.pop(next(iter(self.cache)))
+        if self.persist_cache:
+            self.pending += 1
+            if self.pending >= 32:
+                self.flush_cache()
+
+    def flush_cache(self):
+        if not self.pending:
+            return
+        # Each save rewrites the entire protected cache. Batch the writes and
+        # flush the last partial batch on close, including cancellation.
+        try:
+            atomic_bytes(self.cache_path, protect(json.dumps(self.cache,ensure_ascii=False).encode('utf-8')))
+        except (OSError, ValueError):
+            if not self.cache_warning:
+                self.progress('语音缓存保存失败，已转写的内容仍会用于本次任务。')
+                self.cache_warning = True
+        self.pending = 0
 
     def audio(self, row):
         sid = row.get('server_id')
@@ -79,10 +106,7 @@ class VoiceReader:
         value = stream.result.text.strip()
         if not value:
             raise ValueError('未识别到可读文字')
-        self.cache[digest] = value
-        self.cache = dict(list(self.cache.items())[-5000:])
-        if self.persist_cache:
-            atomic_bytes(self.cache_path, protect(json.dumps(self.cache,ensure_ascii=False).encode('utf-8')))
+        self.remember(digest, value)
         return value
 
     def read(self, row):
@@ -92,7 +116,10 @@ class VoiceReader:
             data = self.audio(row)
             if data is None:
                 return '[语音消息：本机未下载语音音频，需在微信中同步后重试]'
-            self.progress('正在本机转写语音…')
+            now = time.monotonic()
+            if now >= self.next_notice:
+                self.progress('正在本机转写语音…')
+                self.next_notice = now + 5
             return '[语音转文字·本机识别，可能有误] '+self.recognize(data)
         except Exception as exc:
             from jobs import Cancelled
