@@ -58,27 +58,24 @@ def reveal(window):
     window.lift()
 
 
-def schedule_caption(value):
+def schedule_dialog(parent, schedule, names, save):
     from jobs import times
 
-    try:
-        slots = times(value)
-    except ValueError:
-        return '设置时间 ▾'
-    if len(slots) > 2:
-        return f'{slots[0]} 等 {len(slots)} 个时间 ▾'
-    return '、'.join(slots) + ' ▾'
-
-
-def schedule_dialog(parent, schedule):
-    from jobs import times
-
-    window = dialog(parent, '每日运行时间', 510, 396, (460, 360))
+    window = dialog(parent, '定时日报设置', 550, 432, (490, 380))
     window.grid_rowconfigure(2, weight=1)
-    label(window, '每日运行时间', size='dialog_title_size', bold=True).grid(
-        row=0, column=0, sticky='w', padx=18, pady=(14, 6))
-    label(window, '使用 24 小时制，可添加多个时间点。', muted=True).grid(
-        row=1, column=0, sticky='w', padx=18, pady=(0, 8))
+    label(window, f'定时日报 · 当前勾选 {len(names)} 个群', size='dialog_title_size', bold=True).grid(
+        row=0, column=0, sticky='w', padx=18, pady=(14, 4))
+    details = frame(window)
+    details.grid(row=1, column=0, sticky='ew', padx=18, pady=(0, 8))
+    details.grid_columnconfigure(0, weight=1)
+    preview = '、'.join(names[:4])
+    if len(preview)>30 or len(names)>4:
+        preview = preview[:30]+'…'
+    groups = label(details, preview, text_color=T['selected_text'])
+    groups.grid(row=0, column=0, sticky='w')
+    Tooltip(groups, '、'.join(names[:20]) + ('…' if len(names)>20 else ''))
+    label(details, '每天按以下时间汇总过去 24 小时的全部发言人。', muted=True).grid(
+        row=1, column=0, sticky='w', pady=(4,0))
 
     card = frame(window, card=True)
     card.grid(row=2, column=0, sticky='nsew', padx=16)
@@ -116,7 +113,7 @@ def schedule_dialog(parent, schedule):
     actions = frame(window)
     actions.grid(row=3, column=0, sticky='ew', padx=16, pady=(8, 10))
     actions.grid_columnconfigure(0, weight=1)
-    wrapped(actions, '应用后，点击「保存日常设置」生效。', muted=True, size='small_size').grid(
+    wrapped(actions, '保存将更新群聊、时间、图片 OCR 和语音转写设置。', muted=True, size='small_size').grid(
         row=0, column=0, sticky='ew', padx=(0, 6))
 
     def select(_=None):
@@ -168,8 +165,8 @@ def schedule_dialog(parent, schedule):
         window.destroy()
 
     def accept():
-        schedule.set(', '.join(listing.get(0, 'end')))
-        close()
+        if save(', '.join(listing.get(0, 'end'))):
+            close()
 
     button(controls, '添加', change, width=54).pack(side='left', padx=(0, 5))
     edit = button(controls, '更新所选', lambda:change(replace=True), width=71)
@@ -177,7 +174,7 @@ def schedule_dialog(parent, schedule):
     remove = button(controls, '删除所选', delete, width=71)
     remove.pack(side='left')
     button(actions, '取消', close, width=65).grid(row=0, column=1, padx=(0, 6))
-    apply = button(actions, '应用', accept, width=65, primary=True)
+    apply = button(actions, '保存定时日报', accept, width=102, primary=True)
     apply.grid(row=0, column=2)
     listing.bind('<<ListboxSelect>>', select)
     window.protocol('WM_DELETE_WINDOW', close)
@@ -265,11 +262,9 @@ def credentials_dialog(app,service,editor_class,refresh):
     label(header,'密钥仅在本机加密保存',muted=True,size='small_size').pack(side='right')
     stack=PageStack(window)
     stack.grid(row=2,column=0,sticky='nsew',padx=16,pady=(8,0))
-    selector=ctk.CTkSegmentedButton(window,values=['Gemini Key','PushPlus Token'],command=stack.select,
-        font=font('dialog_label_size',True),height=34,fg_color=T['border_card'],
-        selected_color=T['bg_card'],selected_hover_color=T['bg_card'],text_color=T['text'],
-        unselected_color=T['border_card'],unselected_hover_color=T['bg_input'])
-    selector.grid(row=1,column=0,padx=16,sticky='w')
+    from motion_ui import GlassTabs
+    selector=GlassTabs(window,['Gemini Key','PushPlus Token'],stack.select,height=36)
+    selector.grid(row=1,column=0,padx=round(16*selector.ui_scale),sticky='w')
     stack.selector=selector
     views={}
     for kind,title in [('gemini','Gemini Key'),('pushplus','PushPlus Token')]:

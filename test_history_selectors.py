@@ -14,6 +14,23 @@ from message_parser import match_name
 
 
 class ParticipantTests(unittest.TestCase):
+    def test_multiple_rooms_share_one_participant_list(self):
+        connection = sqlite3.connect(':memory:')
+        self.addCleanup(connection.close)
+        connection.execute('CREATE TABLE Name2Id (user_name TEXT)')
+        connection.executemany('INSERT INTO Name2Id VALUES (?)', [('alice',), ('bob',), ('carol',), ('outside',)])
+        for room, speakers in [('a', (1,2)), ('b', (2,3)), ('c', (4,))]:
+            table = 'Msg_' + hashlib.md5(room.encode()).hexdigest()
+            connection.execute(f'CREATE TABLE {table} (real_sender_id INTEGER)')
+            connection.executemany(f'INSERT INTO {table} VALUES (?)', [(s,) for s in speakers])
+        with patch.object(selectors, 'contacts', return_value={}), patch.object(selectors, 'storage'), \
+             patch.object(selectors, 'message_sources', return_value=[Path('message_0.db')]), \
+             patch.object(selectors, 'snapshot', return_value=connection) as opened:
+            rows, missing = selectors.history_participants({}, {}, ('a', 'b'), threading.Event())
+        self.assertEqual([row[0] for row in rows], ['alice','bob','carol'])
+        self.assertEqual(missing, [])
+        opened.assert_called_once()
+
     def test_exact_identity_does_not_match_another_person_nickname(self):
         self.assertTrue(match_name('id=alice', 'Alice', ('alice', 'A')))
         self.assertFalse(match_name('id=alice', 'Bob', ('bob', 'alice')))
@@ -39,12 +56,20 @@ class ParticipantTests(unittest.TestCase):
 
 
 class CalendarTests(unittest.TestCase):
-    def test_participant_dialog_selects_exact_user(self):
+    def make_root(self):
         root = ctk.CTk()
         root.withdraw()
-        self.addCleanup(root.destroy)
+        def cleanup():
+            for timer in root.tk.splitlist(root.tk.call('after', 'info')):
+                root.tk.call('after', 'cancel', timer)
+            root.destroy()
+        self.addCleanup(cleanup)
+        return root
+
+    def test_participant_dialog_selects_exact_user(self):
+        root = self.make_root()
         person = StringVar(root)
-        app = SimpleNamespace(root=root, busy=False, group_choice=StringVar(root, value='Test | room'),
+        app = SimpleNamespace(root=root, busy=False, checked_rooms=lambda: ('room',),
                               cfg={}, secrets={}, offline_export_keys=None, person=person)
         with patch.object(selectors, 'reveal'), \
              patch.object(selectors, 'history_participants', return_value=([('alice', 'Alice', 'A', '')], [])):
@@ -63,9 +88,7 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(selectors.participant_filter(app), '')
 
     def test_year_change_clamps_leap_day_and_preserves_time(self):
-        root = ctk.CTk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
+        root = self.make_root()
         value = StringVar(root, value='2024-02-29 23:59')
         with patch.object(selectors, 'reveal'):
             window = selectors.calendar_dialog(root, value, 'Test date')

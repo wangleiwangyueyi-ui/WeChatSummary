@@ -1,16 +1,19 @@
 """Responsive presentation layer. Existing App methods own every operation."""
-from datetime import datetime, timedelta
 import re
 import tkinter as tk
 from tkinter import ttk
 import webbrowser
 import customtkinter as ctk
 from macos_theme import MACOS_THEME, family, font, frame, label, button, entry, search_entry, native_styles, PercentProgress, Tooltip, fitted_label, apply_window_icon
-from motion_ui import (PhaseDots, QuotaMeter, TabUnderline, bind_clear_undo,
-                       copy_log, motion_enabled, show_commands, toggle_focus)
+from motion_ui import (PhaseDots, QuotaMeter, GlassHeader, GlassTabs, bind_clear_undo,
+                       copy_log, show_commands, toggle_focus)
 from task_manager_ui import show_tasks
 
-PAGES=['日常汇总','历史与人物查询','基础配置与初始化']
+PAGES=['群聊汇总与查询','基础配置与初始化']
+
+def display_group_name(name):
+    """Render emoji keycap digits as readable text without changing stored names."""
+    return re.sub(r'([0-9#*])[\ufe0e\ufe0f]?\u20e3',r'\1',name).replace('\U0001f51f','10')
 
 class PageStack(ctk.CTkFrame):
     def __init__(self,parent):
@@ -20,7 +23,6 @@ class PageStack(ctk.CTkFrame):
         self.pages={}
         self.current=None
         self.selector=None
-        self.underline=None
 
     def select(self,page):
         name=page if isinstance(page,str) and page in self.pages else next(n for n,p in self.pages.items() if p==page)
@@ -28,7 +30,6 @@ class PageStack(ctk.CTkFrame):
         self.pages[name].grid(row=0,column=0,sticky='nsew')
         self.current=name
         if self.selector: self.selector.set(name)
-        if self.underline: self.underline.select(name)
 
 def action(app,parent,name,text,command,**kwargs):
     widget=button(parent,text,command,**kwargs)
@@ -63,46 +64,24 @@ def build_shell(app):
     app.banner=tk.StringVar(root)
     app.status=tk.StringVar(root,value=app.cfg['last_run_status'])
     app.key_status=tk.StringVar(root,value=f'本机已保存数据库密钥：{len(app.secrets.get("db_keys",{}))} 个')
-    top=app.top_bar=frame(root,height=t['top_height'])
-    top.grid(row=0,column=0,sticky='ew',padx=16,pady=(6,0))
-    top.grid_propagate(False)
-    top.grid_columnconfigure(0,weight=1,minsize=260)
-    top.grid_columnconfigure(1,weight=0)
     from version import VERSION
-    label(top,f'微信聊天总结分析助手 v{VERSION}',size='title_size',bold=True,height=26).grid(row=0,column=0,sticky='w')
-    badge=fitted_label(top,app.banner,width=260,size='tiny_size',height=22,
-        fg_color=t['success_bg'],text_color=t['success'],corner_radius=t['pill_radius'],
-        transform=lambda text:'  ● '+text.replace('已保存 ','').replace('  ·  ',' · ')+'  ')
-    badge.grid(row=1,column=0,sticky='w',pady=(2,0))
-    def update_badge(*_):
-        enabled=app.cfg['enabled']
-        badge.configure(fg_color=t['success_bg'] if enabled else t['bg_input'],text_color=t['success'] if enabled else t['muted'])
-    app.banner.trace_add('write',update_badge)
-    badges=frame(top)
-    badges.grid(row=0,column=1,sticky='e')
-    build_usage_panel(app,badges)
     app.generated_model=tk.StringVar(root,value='本次模型：尚未生成 · 额度按所选模型统计')
-    fitted_label(top,app.generated_model,width=460,size='small_size',muted=True).grid(row=1,column=1,sticky='e',pady=(5,0))
+    app.top_bar=GlassHeader(root,app,VERSION)
+    app.top_bar.grid(row=0,column=0,sticky='ew')
+    build_usage_panel(app,app.top_bar)
     nav=app.nav_bar=frame(root,height=t['nav_height'])
-    nav.grid(row=1,column=0,sticky='ew',padx=16,pady=(6,0))
+    nav.grid(row=1,column=0,sticky='ew',padx=16,pady=(1,0))
     nav.grid_propagate(False)
     nav.grid_columnconfigure(0,weight=1)
     app.tabs=PageStack(root)
     app.tabs.grid(row=2,column=0,sticky='nsew',padx=16,pady=8)
-    for name,attribute in zip(PAGES,('daily','history','config')):
+    for name,attribute in zip(PAGES,('workspace','config')):
         page=frame(app.tabs)
         app.tabs.pages[name]=page
         setattr(app,attribute,page)
-    tabs_box=frame(nav,fg_color=t['nav_surface'],corner_radius=10)
-    tabs_box.grid(row=0,column=0,pady=2,sticky='w')
-    app.page_control=ctk.CTkSegmentedButton(tabs_box,values=PAGES,command=app.tabs.select,
-        font=font('body_size',True),height=32,corner_radius=8,
-        fg_color=t['nav_surface'],selected_color=t['white'],selected_hover_color=t['white'],
-        unselected_color=t['nav_surface'],unselected_hover_color=t['bg_input'],text_color=t['text'])
-    app.page_control.pack(padx=3,pady=(3,0),fill='x')
+    app.page_control=GlassTabs(nav,PAGES,app.tabs.select)
+    app.page_control.grid(row=0,column=0,sticky='w')
     app.tabs.selector=app.page_control
-    app.tabs.underline=TabUnderline(tabs_box,app.page_control,PAGES)
-    app.tabs.underline.pack(fill='x',padx=4,pady=(0,3))
     utilities=frame(nav)
     utilities.grid(row=0,column=1,sticky='e',padx=(8,0))
     action(app,utilities,'quota','额度管理',lambda:show_quota_settings(app),width=76,height=32).pack(side='left',padx=(0,6))
@@ -130,11 +109,10 @@ def build_shell(app):
     app.progress_bar.milestones=PhaseDots(footer,app.progress_value)
     app.progress_bar.milestones.grid(row=1,column=3,padx=(2,5))
     app.progress_bar.grid(row=1,column=4,padx=(2,12))
-    native_styles(root,top._get_widget_scaling())
-    app.build_daily()
-    app.build_history()
+    native_styles(root,nav._get_widget_scaling())
+    build_workspace(app)
     app.build_config()
-    app.tabs.select('日常汇总')
+    app.tabs.select(PAGES[0])
     return app.tabs
 
 def build_usage_badges(app,parent):
@@ -147,55 +125,175 @@ def build_usage_badges(app,parent):
     app.quota_badges={}
     for service,title in [('gemini','Gemini'),('pushplus','PushPlus')]:
         value=tk.StringVar(parent)
-        card=frame(parent,card=True,corner_radius=10)
-        card.pack(side='left',padx=(6,0))
-        pill=label(card,textvariable=value,size='small_size',height=22)
-        pill.pack(fill='x',padx=6,pady=(2,0))
-        meter=QuotaMeter(card)
-        meter.pack(fill='x',padx=7,pady=(0,4))
+        meter=QuotaMeter(parent)
+        parent.badges[service]=(value,meter)
+        parent.observe(value)
         def update(*_,key=service,name=title,display=value,track=meter):
             text=app.usage_vars[key].get()
             match=re.search(r'(\d+)/(\d+).*?（([\d.]+)%）',text)
-            display.set(f' {name}: {match[1]}/{match[2]} (余{match[3]}%) ' if match else f' {name}: 待配置/确认 ')
+            caption=f'{name}  {match[1]}/{match[2]}  余{match[3]}%' if match else f'{name} · 待配置/确认'
+            if display.get()!=caption:
+                display.set(caption)
             used, limit = (int(match[1]), int(match[2])) if match else (0, 0)
             track.set(used,limit)
         app.usage_vars[service].trace_add('write',update)
-        Tooltip(pill,lambda s=service:('统计模型：'+app.cfg['model']+'\n' if s=='gemini' else '')+app.usage_vars[s].get()+'\n'+app.current_usage.get()+'\n'+app.usage_source.get())
-        app.quota_badges[service]=pill
-    label(parent,' 本地 OCR/语音：免费 ',size='small_size',height=26,corner_radius=t['pill_radius'],fg_color=t['bg_input']).pack(side='left',padx=(8,0))
+        Tooltip(parent,lambda s=service:('统计模型：'+app.cfg['model']+'\n' if s=='gemini' else '')+app.usage_vars[s].get()+'\n'+app.current_usage.get()+'\n'+app.usage_source.get(),tag=service)
+        app.quota_badges[service]=value
+    parent.badges['local']=(tk.StringVar(parent,value='本地 OCR/语音 · 免费'),None)
     refresh_usage(app)
 
-def build_daily(app):
+def build_filters(app, page):
+    from history_selectors import calendar_dialog, custom_range_dialog, participant_dialog
     t=MACOS_THEME
-    page=app.daily
-    page.grid_columnconfigure(0,weight=1)
-    page.grid_rowconfigure(1,weight=1)
     controls=frame(page,card=True)
     controls.grid(row=0,column=0,sticky='ew',pady=(0,8))
     controls.grid_columnconfigure(0,weight=1)
     row=frame(controls)
-    row.grid(row=0,column=0,sticky='ew',padx=12,pady=(10,6))
-    label(row,'每日运行时间').pack(side='left',padx=(0,8))
-    app.schedule=tk.StringVar(value=app.cfg['schedule_times'])
-    from macos_dialogs import schedule_dialog, schedule_caption
-    schedule_button=action(app,row,'schedule_times',schedule_caption(app.schedule.get()),
-        lambda:schedule_dialog(app.root,app.schedule),width=140)
-    schedule_button.pack(side='left')
-    app.schedule.trace_add('write',lambda *_:schedule_button.configure(text=schedule_caption(app.schedule.get())))
-    Tooltip(schedule_button,'选择小时和分钟，可添加多个每日时间点。')
-    app.ocr=tk.BooleanVar(value=app.cfg.get('enable_image_ocr',True))
-    app.asr=tk.BooleanVar(value=app.cfg.get('enable_voice_asr',True))
-    for variable,title,name in [(app.ocr,'本地图片 OCR','ocr'),(app.asr,'本地语音转写','asr')]:
-        checkbox=ctk.CTkCheckBox(row,text=title,variable=variable,font=font(),width=116,
-            checkbox_width=18,checkbox_height=18,corner_radius=5,border_width=1,
-            fg_color=t['primary'],hover_color=t['primary_hover'],border_color=t['border_input'],text_color=t['text'])
-        checkbox.pack(side='left',padx=(12,0))
+    row.grid(row=0,column=0,sticky='ew',padx=12,pady=(9,6))
+    label(row,'时间范围',bold=True).pack(side='left',padx=(0,10))
+    app.start=tk.StringVar(app.root)
+    app.end=tk.StringVar(app.root)
+    app.person=tk.StringVar(app.root)
+    app.schedule=tk.StringVar(app.root,value=app.cfg['schedule_times'])
+    app.ocr=tk.BooleanVar(app.root,value=app.cfg.get('enable_image_ocr',True))
+    app.asr=tk.BooleanVar(app.root,value=app.cfg.get('enable_voice_asr',True))
+    app.range_mode='过去24小时'
+    app.range_buttons={}
+    for text in ('过去24小时','近7天','近1个月','近1年','近3年','近5年','近10年'):
+        control=action(app,row,'quick_'+text,text,lambda key=text:app.quick(key),
+                       width=round(15+len(text)*11),height=27,font=font('small_size'),border_width=0)
+        control.pack(side='left',padx=(0,4))
+        app.range_buttons[text]=control
+    custom=action(app,row,'custom_range','自定义',lambda:custom_range_dialog(app),
+                  width=58,height=27,font=font('small_size'),border_width=0)
+    custom.pack(side='left')
+    Tooltip(custom,'依次选择起止时间，也可以直接点击下方的日期单独修改。')
+    for variable,title,name in [(app.asr,'语音转写','asr'),(app.ocr,'图片 OCR','ocr')]:
+        checkbox=ctk.CTkCheckBox(row,text=title,variable=variable,font=font('small_size'),width=85,
+            checkbox_width=17,checkbox_height=17,corner_radius=5,border_width=2,
+            fg_color=t['primary'],hover_color=t['primary_hover'],border_color=t['checkbox_border'],text_color=t['text'])
+        checkbox.pack(side='right',padx=(6,0))
         app.ui_controls[name]=checkbox
-    action(app,row,'save_daily','保存日常设置',app.save_daily,primary=True,width=112).pack(side='right')
     row=frame(controls)
     row.grid(row=1,column=0,sticky='ew',padx=12,pady=(0,10))
     row.grid_columnconfigure(1,weight=1)
-    label(row,'搜索群聊').grid(row=0,column=0,padx=(0,10))
+    row.grid_columnconfigure(3,weight=1)
+    row.grid_columnconfigure(5,weight=2)
+    for col,title,var,key in [(0,'起始时间',app.start,'start'),(2,'结束时间',app.end,'end')]:
+        label(row,title).grid(row=0,column=col,padx=(10 if col else 0,8))
+        control=action(app,row,key,'选择日期',lambda v=var,title=title:calendar_dialog(app.root,v,title),
+                       textvariable=var,width=146)
+        control.grid(row=0,column=col+1,sticky='ew')
+        Tooltip(control,'点击自定义日期和时间，结束时间包含所选分钟。')
+    label(row,'发言人').grid(row=0,column=4,padx=(12,8))
+    field=app.person_entry=search_entry(row,app.person,width=108)
+    field.grid(row=0,column=5,sticky='ew')
+    Tooltip(field,lambda:app.person.get().strip() or '输入昵称、备注或微信标识，留空查询全部发言人。')
+    # CTk placeholders disappear with a textvariable. Lay out a hint only when empty.
+    hint=label(field,'全部发言人',muted=True,fg_color=t['bg_input'],height=20)
+    hint.bind('<Button-1>',lambda _:field.focus_set())
+    def show_hint(*_):
+        if app.person.get() or field.focus_get() == field._entry:
+            hint.place_forget()
+        else:
+            hint.place(x=9,rely=.5,anchor='w')
+    field.bind('<FocusIn>',lambda _:hint.place_forget(),add='+')
+    field.bind('<FocusOut>',show_hint,add='+')
+    app.person.trace_add('write',show_hint)
+    show_hint()
+    action(app,row,'choose_person','选择',lambda:participant_dialog(app),width=48).grid(row=0,column=6,padx=(5,0))
+    clear=action(app,row,'clear_person','清除',app.clear_person,width=48,state='disabled')
+    clear.grid(row=0,column=7,padx=(4,0))
+    app.person.trace_add('write',lambda *_:clear.configure(state='normal' if app.person.get() else 'disabled'))
+
+
+def group_divider(content,panel):
+    """Keep the user's preferred width in logical pixels as the window resizes."""
+    theme=MACOS_THEME
+    scale=content._get_widget_scaling
+    default=285
+    preferred=default
+    grip=tk.Canvas(content,width=round(14*scale()),height=1,highlightthickness=0,
+                   bg=theme['bg_card'],cursor='sb_h_double_arrow',takefocus=True)
+    grip.grid(row=0,column=2,sticky='ns')
+    line=grip.create_line(0,0,0,0,fill=theme['border_input'])
+    handle=grip.create_line(0,0,0,0,fill=theme['hint'],capstyle='round')
+    def paint(event):
+        x,y=event.width//2,event.height//2
+        half=min(round(16*scale()),y)
+        grip.coords(line,x,0,x,event.height)
+        grip.coords(handle,x,y-half,x,y+half)
+        grip.itemconfigure(handle,width=round(4*scale()))
+    def resize(requested=None):
+        nonlocal preferred
+        width=content.winfo_width()/scale()
+        if width<1:
+            return
+        limit=max(220,int(width)-290)
+        if requested is not None:
+            preferred=max(220,min(limit,round(requested)))
+        target=min(preferred,limit)
+        if panel.cget('width')!=target:
+            panel.configure(width=target)
+    def start(event):
+        grip.focus_set()
+        grip.origin=event.x_root,panel.winfo_width()/scale()
+    def drag(event):
+        x,width=grip.origin
+        resize(width+(x-event.x_root)/scale())
+    def reset(event):
+        resize(default)
+        grip.origin=event.x_root,default
+    grip.origin=(0,default)
+    grip.bind('<Configure>',paint)
+    grip.bind('<ButtonPress-1>',start)
+    grip.bind('<B1-Motion>',drag)
+    grip.bind('<Double-Button-1>',reset)
+    grip.bind('<Left>',lambda _:resize(panel.cget('width')+16))
+    grip.bind('<Right>',lambda _:resize(panel.cget('width')-16))
+    grip.bind('<Enter>',lambda _:grip.itemconfigure(handle,fill=theme['primary']))
+    grip.bind('<Leave>',lambda _:grip.itemconfigure(handle,fill=theme['hint']))
+    content.bind('<Configure>',lambda _:resize(),add='+')
+    Tooltip(grip,'左右拖动调整两栏宽度，双击恢复默认。')
+    return grip
+
+
+class GroupNameTip(Tooltip):
+    """Only show a tooltip when the hovered row cannot display its full name."""
+    def __init__(self,view):
+        super().__init__(view,'')
+        view.bind('<Motion>',self.schedule,add='+')
+        view.bind('<MouseWheel>',self.hide,add='+')
+        view.bind('<Configure>',self.hide,add='+')
+        view.bind('<Unmap>',self.hide,add='+')
+
+    def show(self):
+        view=self.widget
+        x,y=view.winfo_pointerxy()
+        rid=view.identify_row(y-view.winfo_rooty())
+        if not rid or view.identify_column(x-view.winfo_rootx())!='#0':
+            return
+        self.text=view.item(rid,'text').strip()
+        font=ttk.Style(view).lookup('Groups.Treeview','font')
+        room=view.column('#0','width')-round(25*ctk.ScalingTracker.get_widget_scaling(view))
+        if int(view.tk.call('font','measure',font,self.text))>room:
+            super().show()
+
+
+def build_workspace(app):
+    t=MACOS_THEME
+    page=app.workspace
+    page.grid_columnconfigure(0,weight=1)
+    page.grid_rowconfigure(1,weight=1)
+    build_filters(app,page)
+    card=frame(page,card=True)
+    card.grid(row=1,column=0,sticky='nsew')
+    card.grid_rowconfigure(1,weight=1)
+    card.grid_columnconfigure(0,weight=1)
+    row=frame(card)
+    row.grid(row=0,column=0,sticky='ew',padx=12,pady=(9,7))
+    row.grid_columnconfigure(1,weight=1)
+    label(row,'搜索群聊',bold=True).grid(row=0,column=0,padx=(0,10))
     app.search=tk.StringVar()
     app.group_search_task=None
     app.search.trace_add('write',lambda *_:queue_group_search(app))
@@ -207,15 +305,11 @@ def build_daily(app):
     app.group_count=tk.StringVar(value='请刷新群列表')
     fitted_label(row,app.group_count,width=160,size='small_size',muted=True,
         transform=lambda text:text.split('；')[0]).grid(row=0,column=3,padx=4)
-    action(app,row,'refresh_groups','刷新群列表',app.refresh_groups,width=96).grid(row=0,column=4,padx=(4,0))
-    card=frame(page,card=True)
-    card.grid(row=1,column=0,sticky='nsew')
-    card.grid_rowconfigure(1,weight=1)
-    card.grid_columnconfigure(0,weight=1)
-    heading=frame(card)
-    heading.grid(row=0,column=0,sticky='ew',padx=14,pady=(8,4))
-    label(heading,'选择汇总群聊',size='section_size',bold=True).pack(side='left')
-    label(heading,'勾选纳入日报 · 取消勾选后保存即可移除',size='small_size',muted=True).pack(side='right')
+    action(app,row,'refresh_groups','刷新群列表',app.refresh_groups,width=88).grid(row=0,column=4,padx=(4,0))
+    restore=action(app,row,'restore_daily','载入日报群',app.restore_daily_groups,width=88)
+    restore.grid(row=0,column=5,padx=(6,0))
+    Tooltip(restore,'用已保存的定时日报群替换本次选择，不改变时间和发言人。')
+    action(app,row,'schedule_times','定时日报设置',app.edit_schedule,width=100).grid(row=0,column=6,padx=(6,0))
     content=frame(card)
     content.grid(row=1,column=0,sticky='nsew',padx=8)
     content.grid_columnconfigure(0,weight=1)
@@ -223,14 +317,30 @@ def build_daily(app):
     scale=content._get_widget_scaling()
     style=ttk.Style(app.root)
     style.configure('Groups.Treeview',font=(family(app.root),-round(t['body_size']*scale)),
-        rowheight=round(30*scale),borderwidth=0,background=t['bg_card'],fieldbackground=t['bg_card'])
+        rowheight=round(21*scale),borderwidth=0,background=t['bg_card'],fieldbackground=t['bg_card'])
     style.layout('Groups.Treeview',[('Treeview.treearea',{'sticky':'nswe'})])
-    canvas=app.group_canvas=ttk.Treeview(content,show='tree',selectmode='none',style='Groups.Treeview')
-    canvas.column('#0',width=400,minwidth=100,stretch=True)
-    canvas.grid(row=0,column=0,sticky='nsew')
-    scrollbar=app.group_scrollbar=ctk.CTkScrollbar(content,orientation='vertical',command=canvas.yview,
+    # Flat lists have no disclosure arrows. Start each image at the same
+    # inset as the checkbox above it, independent of the native theme's indent.
+    style.layout('Groups.Treeview.Item',[('Treeitem.image',{'side':'left','sticky':''}),
+                                         ('Treeitem.text',{'side':'left','sticky':'nswe'})])
+    check_style=dict(font=font(),height=21,checkbox_width=18,checkbox_height=18,
+                     border_width=2,border_color=t['checkbox_border'],fg_color=t['primary'])
+    left=frame(content)
+    left.grid(row=0,column=0,columnspan=2,sticky='nsew')
+    left.grid_columnconfigure(0,weight=1)
+    left.grid_rowconfigure(1,weight=1)
+    app.groups_all=tk.BooleanVar(app.root,value=False)
+    app.groups_all_box=ctk.CTkCheckBox(left,text='全选',variable=app.groups_all,width=125,
+        command=lambda:select_all_groups(app),**check_style)
+    app.groups_all_box.grid(row=0,column=0,sticky='w',padx=(4,0),pady=(0,2))
+    Tooltip(app.groups_all_box,'勾选或取消当前列表里的全部群聊。搜索时只更改匹配的群聊。')
+    canvas=app.group_canvas=ttk.Treeview(left,show='tree',selectmode='none',style='Groups.Treeview')
+    canvas.column('#0',width=200,minwidth=100,stretch=True)
+    GroupNameTip(canvas)
+    canvas.grid(row=1,column=0,sticky='nsew',padx=(round(4*scale),0))
+    scrollbar=app.group_scrollbar=ctk.CTkScrollbar(left,orientation='vertical',command=canvas.yview,
         fg_color=t['bg_card'],button_color=t['border_input'],button_hover_color=t['hint'],width=12)
-    scrollbar.grid(row=0,column=1,sticky='ns')
+    scrollbar.grid(row=1,column=1,sticky='ns')
     def toggle_group(event=None):
         rid=canvas.identify_row(event.y) if event is not None and event.type==tk.EventType.ButtonPress else canvas.focus()
         if rid in app.selected and rid in app.groups:
@@ -245,10 +355,61 @@ def build_daily(app):
     canvas.bind('<space>',toggle_group)
     canvas.bind('<Double-1>',lambda _: 'break')
     # Stop before the native class/root bindings: each wheel event scrolls once.
-    canvas.bind('<MouseWheel>',app.scroll_groups)
+    canvas.bind('<MouseWheel>',app.scroll_groups,add='+')
     canvas.configure(yscrollcommand=scrollbar.set)
     app.scroll_targets.append((canvas,scrollbar))
     app.root.bind('<MouseWheel>',app.scroll_groups,add='+')
+    selected_panel=app.selected_groups_panel=frame(content,card=True,width=285)
+    selected_panel.grid(row=0,column=3,sticky='nsew',padx=(0,4))
+    app.group_divider=group_divider(content,selected_panel)
+    selected_panel.grid_propagate(False)
+    selected_panel.grid_columnconfigure(0,weight=1)
+    selected_panel.grid_rowconfigure(3,weight=1)
+    app.selected_groups_title=label(selected_panel,'已选群聊 · 0',size='section_size',bold=True)
+    app.selected_groups_title.grid(row=0,column=0,columnspan=2,sticky='w',padx=12,pady=(6,0))
+    label(selected_panel,'仅调整本次名单，不影响定时日报',size='small_size',muted=True).grid(
+        row=1,column=0,columnspan=2,sticky='w',padx=12,pady=(0,3))
+    app.selected_groups_marked=set()
+    app.selected_groups_all=tk.BooleanVar(app.root,value=False)
+    # Share the tree's grid column so the scrollbar never shifts the header.
+    remove_width=68
+    selection_tools=frame(selected_panel)
+    selection_tools.grid(row=2,column=0,sticky='ew',padx=(12,0),pady=(0,4))
+    app.selected_groups_all_box=ctk.CTkCheckBox(selection_tools,text='全选',variable=app.selected_groups_all,
+        command=lambda:select_all_group_removals(app),width=64,**check_style)
+    app.selected_groups_all_box.pack(side='left')
+    Tooltip(app.selected_groups_all_box,'勾选右侧全部群聊，点击“删除所选”后才会移出本次名单。')
+    app.selected_groups_delete=button(selection_tools,'删除所选',lambda:remove_selected_groups(app),
+                                      width=remove_width,height=26,corner_radius=6)
+    app.selected_groups_delete.pack(side='right')
+    # Match the left list's line height. A fixed action column keeps long names
+    # from wrapping the delete target onto another row.
+    chosen=app.selected_groups_view=ttk.Treeview(selected_panel,show='tree',selectmode='none',
+        columns=('remove',),style='Groups.Treeview')
+    chosen.column('#0',width=1,minwidth=1,stretch=True)
+    chosen.column('remove',width=round(remove_width*scale),stretch=False,anchor='center',minwidth=1)
+    chosen.grid(row=3,column=0,sticky='nsew',padx=(round(12*scale),0),pady=(0,round(6*scale)))
+    selected_bar=ctk.CTkScrollbar(selected_panel,command=chosen.yview,width=12,
+        fg_color=t['bg_card'],button_color=t['border_input'],button_hover_color=t['hint'])
+    selected_bar.grid(row=3,column=1,sticky='ns',padx=(0,6),pady=(0,11))
+    chosen.configure(yscrollcommand=selected_bar.set)
+    def mark_or_remove(event):
+        rid=chosen.identify_row(event.y) if event.type==tk.EventType.ButtonPress else chosen.focus()
+        if rid in app.groups:
+            chosen.focus_set()
+            chosen.focus(rid)
+            if event.type==tk.EventType.ButtonPress and chosen.identify_column(event.x)=='#1':
+                return remove_selected_group(app,rid)
+            toggle_group_removal(app,rid)
+        return 'break'
+    chosen.bind('<Button-1>',mark_or_remove)
+    chosen.bind('<Double-1>',lambda _: 'break')
+    chosen.bind('<space>',mark_or_remove)
+    chosen.bind('<Motion>',lambda e:chosen.configure(cursor='hand2' if chosen.identify_row(e.y) in app.groups else 'arrow'))
+    GroupNameTip(chosen)
+    chosen.bind('<MouseWheel>',app.scroll_groups,add='+')
+    app.scroll_targets.append((chosen,selected_bar))
+    app.selected_groups_snapshot=None
     actions=frame(card)
     actions.grid(row=2,column=0,sticky='ew',padx=12,pady=8)
     app.focus_button=action(app,actions,'focus_mode','专注',lambda:toggle_focus(app),width=76)
@@ -258,93 +419,101 @@ def build_daily(app):
         text_color=t['selected_text'],corner_radius=t['pill_radius'])
     app.selection_count.pack(side='left',ipadx=8)
     app.group_count.trace_add('write',lambda *_:refresh_selection(app))
-    app.daily_button=action(app,actions,'daily_job','立即生成过去 24 小时日报',app.daily_job,primary=True,width=208)
-    app.daily_button.pack(side='right')
+    action(app,actions,'show_log','运行日志',lambda:show_log(app),width=74).pack(side='left',padx=(8,0))
+    action(app,actions,'open_exports','打开导出目录',app.open_exports,width=100).pack(side='left',padx=(6,0))
+    analyze=action(app,actions,'export_summary','导出记录 + 分析 + 推送手机',
+                   lambda:app.custom(True),primary=True,width=202)
+    analyze.pack(side='right')
+    Tooltip(analyze,'确认后按群保存记录，由 Gemini 分别分析，再把分析报告推送到手机。')
+    local=action(app,actions,'export_only','仅导出记录',lambda:app.custom(False),width=96)
+    local.pack(side='right',padx=(6,6))
+    Tooltip(local,'每个群保存一份本地文件，不调用 Gemini，不推送手机。')
+    app.quick('过去24小时')
+    app.start.trace_add('write',app.date_edited)
+    app.end.trace_add('write',app.date_edited)
+    app.log_lines=[]
+    app.log=None
+    refresh_selection(app)
 
-def build_history(app):
+def update_range(app):
     t=MACOS_THEME
-    page=app.history
-    page.grid_columnconfigure(0,weight=1)
-    page.grid_rowconfigure(1,weight=1)
-    card=frame(page,card=True)
-    card.grid(row=0,column=0,sticky='ew',pady=(0,8))
-    card.grid_columnconfigure(0,weight=1)
-    heading=frame(card)
-    heading.grid(row=0,column=0,sticky='ew',padx=12,pady=(8,4))
-    label(heading,'历史与人物查询',size='section_size',bold=True).pack(side='left')
-    app.history_count=tk.StringVar(value='输入群名、备注或群标识')
-    row=frame(card)
-    row.grid(row=1,column=0,sticky='ew',padx=12,pady=(0,8))
-    row.grid_columnconfigure(1,weight=1)
-    row.grid_columnconfigure(4,weight=1)
-    label(row,'搜索群聊').grid(row=0,column=0,padx=(0,8))
-    app.history_search=tk.StringVar()
-    app.history_search.trace_add('write',lambda *_:app.filter_history_groups())
-    app.history_search_entry=search_box(app,row,app.history_search,'search_history',app.filter_history_groups)
-    app.history_search_entry.master.grid(row=0,column=1,sticky='ew')
-    clear=action(app,row,'clear_history','清空',lambda:None,width=44)
-    clear.grid(row=0,column=2,padx=6)
-    bind_clear_undo(app.history_search_entry,app.history_search,clear)
-    label(row,'目标群聊').grid(row=0,column=3,padx=(6,8))
-    app.group_choice=ttk.Combobox(row,state='readonly',width=20,style='Mac.TCombobox',
-        font=(family(app.root),-round(t['body_size']*row._get_widget_scaling())))
-    app.group_choice.grid(row=0,column=4,sticky='ew')
-    app.history_hint=fitted_label(row,app.history_count,width=180,size='small_size',text_color=t['attention'])
-    app.history_hint.grid(row=1,column=1,columnspan=2,sticky='ew',pady=(4,0))
-    app.history_hint_job=None
-    app.group_choice.bind('<<ComboboxSelected>>',lambda _:history_selected(app))
-    row=frame(card)
-    row.grid(row=2,column=0,sticky='ew',padx=12,pady=(0,8))
-    for col in range(3): row.grid_columnconfigure(col,weight=1,uniform='filters')
-    app.start=tk.StringVar(value=(datetime.now()-timedelta(days=7)).strftime('%Y-%m-%d 00:00'))
-    app.end=tk.StringVar(value=datetime.now().strftime('%Y-%m-%d %H:%M'))
-    app.person=tk.StringVar()
-    for col,(title,var,placeholder) in enumerate([('起始时间',app.start,'YYYY-MM-DD HH:MM'),('结束时间',app.end,'YYYY-MM-DD HH:MM'),('发言人筛选',app.person,'昵称/备注/微信标识；留空提取全群')]):
-        cell=frame(row)
-        cell.grid(row=0,column=col,sticky='ew',padx=(0,8 if col<2 else 0))
-        cell.grid_columnconfigure(0,weight=1)
-        label(cell,title,size='small_size',muted=True).grid(row=0,column=0,sticky='w',pady=(0,3))
-        from history_selectors import calendar_dialog, participant_dialog
-        if col < 2:
-            widget=button(cell, var.get(), lambda v=var,t=title:calendar_dialog(app.root,v,t), width=220, textvariable=var)
-            widget.grid(row=1,column=0,sticky='ew')
-        else:
-            widget=entry(cell,var,width=120,placeholder_text=placeholder)
-            widget.grid(row=1,column=0,sticky='ew')
-            button(cell,'选择',lambda:participant_dialog(app),width=56).grid(row=1,column=1,padx=(4,0))
-        Tooltip(widget,'点击选择年月日和时分；结束时间包含该分钟。' if col<2 else '可搜索历史发言人，选择后按微信标识精确筛选；留空提取全群。')
-    row=frame(card)
-    row.grid(row=3,column=0,sticky='ew',padx=12,pady=(0,10))
-    quick=frame(row)
-    quick.pack(side='left')
-    for text,years,months in [('近7天',0,0),('近1个月',0,1),('近1年',1,0),('近3年',3,0),('近5年',5,0),('近10年',10,0)]:
-        action(app,quick,'quick_'+text,text,lambda y=years,m=months:app.quick(y,m),width=48 if not months else 59,height=28,font=font('small_size')).pack(side='left',padx=(0,4))
-    actions=frame(row)
-    actions.pack(side='right')
-    for name,text,command,width,primary in [
-        ('open_exports','打开导出目录',app.open_exports,90,False),
-        ('export_only','仅导出记录',lambda:app.custom(False),80,False),
-        ('export_summary','导出 + Gemini 复盘 + 手机推送',lambda:app.custom(True),213,True)]:
-        action(app,actions,name,text,command,width=width,height=28,primary=primary,font=font('small_size')).pack(side='left',padx=(4,0))
-    card=frame(page,card=True)
-    card.grid(row=1,column=0,sticky='nsew')
-    card.grid_columnconfigure(0,weight=1)
-    card.grid_rowconfigure(1,weight=1)
-    heading=frame(card)
-    heading.grid(row=0,column=0,sticky='ew',padx=14,pady=(8,4))
+    for text,control in {**app.range_buttons,'自定义':app.ui_controls['custom_range']}.items():
+        active=text==app.range_mode
+        control.configure(fg_color=t['primary'] if active else t['bg_input'],
+                          hover_color=t['primary_hover'] if active else t['secondary_hover'],
+                          text_color=t['white'] if active else t['text'])
+
+
+def update_log_progress(app):
+    report=app.report_progress
+    if report is None or app.log is None or not app.log.winfo_exists():
+        return
+    running=report.state=='running'
+    cancelling=running and app.cancel.is_set()
+    caption,records,clock=report.display(cancelling)
+    snapshot=(caption,records,clock,report.state,cancelling)
+    if app.log_snapshot==snapshot:
+        return
+    app.log_snapshot=snapshot
+    app.log_summary.grid()
+    app.log_stage.configure(text=caption)
+    app.log_records.configure(text=records)
+    app.log_clock.configure(text=clock)
+    app.log_bar.set(report.percent/100)
+    color={'done':'progress_done','running':'primary','error':'progress_running','idle':'progress_idle'}
+    app.log_bar.configure(progress_color=MACOS_THEME[color[report.state]])
+    if running:
+        app.log_cancel.configure(state='disabled' if cancelling else 'normal')
+        app.log_cancel.pack(side='right',padx=(0,6))
+    else:
+        app.log_cancel.pack_forget()
+
+
+def show_log(app):
+    from macos_dialogs import dialog, reveal
+    if app.log is not None and app.log.winfo_exists():
+        update_log_progress(app)
+        reveal(app.log.winfo_toplevel())
+        return
+    t=MACOS_THEME
+    window=dialog(app.root,'运行日志',780,480,(550,300))
+    window.grid_rowconfigure(2,weight=1)
+    heading=frame(window)
+    heading.grid(row=0,column=0,sticky='ew',padx=14,pady=(10,4))
     label(heading,'运行日志',size='section_size',bold=True).pack(side='left')
     copy=action(app,heading,'copy_log','复制日志',lambda:copy_log(app,copy),width=92,height=26)
     copy.pack(side='right')
-    content=frame(card,fg_color=t['log'],corner_radius=8)
-    content.grid(row=1,column=0,sticky='nsew',padx=10,pady=(0,10))
+    app.log_cancel=button(heading,'取消任务',app.cancel_task,width=92,height=26)
+    app.log_snapshot=None
+    summary=app.log_summary=frame(window,card=True)
+    summary.grid(row=1,column=0,sticky='ew',padx=10,pady=(3,8))
+    summary.grid_columnconfigure(0,weight=1)
+    summary.grid_columnconfigure(1,weight=1)
+    app.log_stage=label(summary,'',bold=True)
+    app.log_stage.grid(row=0,column=0,columnspan=2,sticky='w',padx=12,pady=(7,3))
+    app.log_bar=ctk.CTkProgressBar(summary,height=7,fg_color=t['border_card'])
+    app.log_bar.grid(row=1,column=0,columnspan=2,sticky='ew',padx=12,pady=3)
+    app.log_records=label(summary,'',text_color=t['selected_text'])
+    app.log_records.grid(row=2,column=0,sticky='w',padx=(12,0),pady=(3,7))
+    app.log_clock=label(summary,'',muted=True)
+    app.log_clock.grid(row=2,column=1,sticky='e',padx=(0,12),pady=(3,7))
+    summary.grid_remove()
+    content=frame(window,fg_color=t['log'],corner_radius=8)
+    content.grid(row=2,column=0,sticky='nsew',padx=10,pady=(0,10))
     content.grid_columnconfigure(0,weight=1)
     content.grid_rowconfigure(0,weight=1)
-    app.log=tk.Text(content,wrap='word',font=(family(app.root),-round(t['body_size']*card._get_widget_scaling())),
+    app.log=tk.Text(content,wrap='word',font=(family(app.root),-round(t['body_size']*window._get_window_scaling())),
         bg=t['log'],fg=t['text'],relief='flat',borderwidth=0,highlightthickness=0,padx=10,pady=8,height=4,width=10)
     app.log.grid(row=0,column=0,sticky='nsew',padx=(4,0),pady=4)
     scroll=ctk.CTkScrollbar(content,command=app.log.yview,fg_color=t['log'],button_color=t['border_input'],width=12)
     scroll.grid(row=0,column=1,sticky='ns',padx=(0,4),pady=4)
     app.log.configure(yscrollcommand=scroll.set)
+    app.log.insert('end',''.join(app.log_lines))
+    app.log.see('end')
+    app.log.configure(state='disabled')
+    update_log_progress(app)
+    window.bind('<Escape>',lambda _:window.destroy())
+    reveal(window)
 
 def build_config(app):
     from jobs import export_directory
@@ -426,33 +595,110 @@ def queue_group_search(app):
     app.group_search_task=app.root.after(140,app.draw_groups)
 
 
+def listed_groups(app):
+    # Include off-screen rows and exclude the empty-results placeholder.
+    return [rid for rid in app.group_canvas.get_children() if rid in app.groups]
+
+
+def select_all_groups(app):
+    if app.group_search_task is not None:
+        # The search changed during the debounce interval. Resolve the scope
+        # and checkbox state before applying the click to any rows.
+        app.draw_groups()
+        selected=not app.groups_all.get()
+    else:
+        selected=app.groups_all.get()
+    icon=app.root._group_check_icons[int(selected)]
+    for rid in listed_groups(app):
+        if app.selected[rid].get()!=selected:
+            app.selected[rid].set(selected)
+            app.group_canvas.item(rid,image=icon)
+    refresh_selection(app)
+
+
 def refresh_selection(app):
-    count=sum(var.get() for rid,var in app.selected.items() if rid in app.groups)
+    chosen=[(rid,app.group_label(rid,app.groups[rid])) for rid,var in app.selected.items() if rid in app.groups and var.get()]
+    chosen.sort(key=lambda item:(item[1].casefold(),item[0]))
+    count=len(chosen)
+    listed=listed_groups(app)
+    selected_ids={rid for rid,_ in chosen}
+    app.groups_all.set(bool(listed) and selected_ids.issuperset(listed))
+    app.groups_all_box.configure(text='全选搜索结果' if app.search.get().strip() else '全选',
+                                 state='normal' if listed else 'disabled')
     app.selection_count.configure(text=f'已勾选 {count} 个群')
+    for key in ('export_only','export_summary'):
+        app.ui_controls[key].configure(state='normal' if count else 'disabled')
+    app.selected_groups_marked.intersection_update(selected_ids)
+    marked=app.selected_groups_marked
+    app.selected_groups_all.set(bool(chosen) and len(marked)==count)
+    app.selected_groups_all_box.configure(state='normal' if chosen else 'disabled',
+        text=f'全选（{len(marked)}）' if marked else '全选')
+    app.selected_groups_delete.configure(state='normal' if marked else 'disabled')
+    snapshot=tuple(chosen)
+    if snapshot==app.selected_groups_snapshot:
+        return
+    app.selected_groups_snapshot=snapshot
+    app.selected_groups_title.configure(text=f'已选群聊 · {count}')
+    view=app.selected_groups_view
+    position=view.yview()[0]
+    focused=view.focus()
+    view.delete(*view.get_children())
+    if not chosen:
+        view.insert('','end',text='在左侧勾选群聊')
+    from collections import Counter
+    names=Counter(name for _,name in chosen)
+    for index,(rid,name) in enumerate(chosen,1):
+        caption=name if names[name]==1 else f'{name}（{rid}）'
+        view.insert('','end',iid=rid,text=f'  {index}. {caption}',values=('删除',),
+                    image=app.root._group_check_icons[int(rid in marked)])
+    if focused and view.exists(focused):
+        view.focus(focused)
+    view.yview_moveto(position)
+
+
+def remove_selected_group(app,rid):
+    return remove_selected_groups(app,[rid])
+
+
+def toggle_group_removal(app,rid):
+    if rid in app.selected_groups_marked:
+        app.selected_groups_marked.remove(rid)
+    else:
+        app.selected_groups_marked.add(rid)
+    app.selected_groups_snapshot=None
+    refresh_selection(app)
+    return 'break'
+
+
+def select_all_group_removals(app):
+    app.selected_groups_marked={rid for rid,var in app.selected.items() if rid in app.groups and var.get()} if app.selected_groups_all.get() else set()
+    app.selected_groups_snapshot=None
+    refresh_selection(app)
+
+
+def remove_selected_groups(app,group_ids=None):
+    targets=list(app.selected_groups_marked if group_ids is None else group_ids)
+    removed=0
+    for rid in targets:
+        if rid not in app.selected or rid not in app.groups or not app.selected[rid].get():
+            continue
+        app.selected[rid].set(False)
+        removed+=1
+        if app.group_canvas.exists(rid):
+            app.group_canvas.item(rid,image=app.root._group_check_icons[0])
+    refresh_selection(app)
+    if removed:
+        app.status.set(f'已从本次选择移除 {removed} 个群，定时日报未更改。')
+    return 'break'
 
 def search_box(app,parent,variable,name,callback):
-    box=frame(parent,fg_color=MACOS_THEME['bg_input'],corner_radius=8,border_width=1,border_color=MACOS_THEME['border_input'])
+    box=frame(parent,fg_color=MACOS_THEME['bg_input'],corner_radius=14,border_width=1,border_color=MACOS_THEME['border_input'])
     box.grid_columnconfigure(0,weight=1)
-    field=search_entry(box,variable,width=100,border_width=0)
-    field.grid(row=0,column=0,sticky='ew',padx=(2,0),pady=1)
-    action(app,box,name,'🔍',callback,width=30,height=28,border_width=0,text_color=MACOS_THEME['primary']).grid(row=0,column=1,padx=(0,3))
+    field=search_entry(box,variable,width=100,border_width=0,height=26,corner_radius=8)
+    field.grid(row=0,column=0,sticky='ew',padx=(6,0),pady=3)
+    field.bind('<FocusIn>',lambda _:box.configure(border_color=MACOS_THEME['primary']),add='+')
+    field.bind('<FocusOut>',lambda _:box.configure(border_color=MACOS_THEME['border_input']),add='+')
+    action(app,box,name,'🔍',callback,width=28,height=26,border_width=0,text_color=MACOS_THEME['primary']).grid(row=0,column=1,padx=(0,7))
     field.bind('<Return>',lambda _:callback())
     Tooltip(field,'输入即筛选；也可点击放大镜或按 Enter。')
     return field
-
-
-def history_attention(app,flash=False):
-    if app.history_hint_job is not None:
-        app.root.after_cancel(app.history_hint_job)
-        app.history_hint_job=None
-    def pulse(index=0):
-        app.history_hint.configure(text_color=MACOS_THEME['attention_soft'] if index%2 else MACOS_THEME['attention'])
-        app.history_hint_job=app.root.after(600,lambda:pulse(index+1)) if index<6 else None
-    if flash and motion_enabled(app.root):pulse()
-    else:app.history_hint.configure(text_color=MACOS_THEME['attention'])
-
-
-def history_selected(app):
-    history_attention(app)
-    count=len(app.group_choice['values'])
-    app.history_count.set(f'匹配 {count} 个群，已选择右侧目标群聊')

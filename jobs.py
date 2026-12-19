@@ -1,4 +1,5 @@
 import ctypes
+from contextlib import closing
 from datetime import datetime, timedelta
 import json
 import math
@@ -306,17 +307,47 @@ def estimate_calls(part_counts, push_enabled, maximum=100, resume_push_parts=0):
                 pushplus_estimate=(sum(count>0 for count in part_counts)+resume_push_parts) if push_enabled else 0,
                 local_api=0)
 
+def batch_stems(rooms, people):
+    """Use the actual group name. Disambiguate Windows-equivalent names."""
+    used = set()
+    for room in rooms:
+        name = people.get(room, {}).get('nick_name') or display(people, room)
+        stem = filename(name).rstrip('. ') or '群聊'
+        if re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]', stem.split('.')[0].rstrip(), re.I):
+            stem = '_' + stem
+        candidate = stem
+        suffix = 1
+        while candidate.casefold() in used:
+            suffix += 1
+            candidate = f'{stem}（{suffix}）'
+        used.add(candidate.casefold())
+        yield room, (name, candidate)
+
+
 def plan_text(plan):
+    batch = plan.get('batch_names')
+    prefix = ''
+    if batch:
+        prefix = '、'.join(name[:32] for name in batch[:5]) + ('…' if len(batch)>5 else '') + '\n'
+        prefix += f'按群名分别保存 {len(batch)} 份聊天记录。'
+        if not plan.get('local_only'):
+            prefix += '分别提交 Gemini，无记录的群跳过复盘。'
+        prefix += '\n'
     if plan.get('local_only'):
-        return f'有效记录 {plan["records"]} 条，将导出 {plan["groups"]} 个群。Gemini 和 PushPlus 均为 0 次调用。'
-    return (f'有效记录 {plan["records"]} 条；本地导出 {plan["groups"]} 个群\n'
+        return prefix + f'有效记录 {plan["records"]} 条，将导出 {plan["groups"]} 个群。Gemini 和 PushPlus 均为 0 次调用。'
+    push_note = (f'PushPlus：预计 {plan["pushplus_estimate"]} 次；长报告拆分会增加次数，发送前再次核对\n'
+                 if plan.get('send_reports', True) else 'PushPlus：本次不推送到手机。\n')
+    if plan.get('send_reports') and plan.get('push_enabled') is False:
+        push_note = '未配置可用的 PushPlus 账号，继续后只会在本机保存分析报告，无法推送手机。\n'
+    return (prefix + f'有效记录 {plan["records"]} 条；本地导出 {plan["groups"]} 个群\n'
             f'Gemini：预计 {plan["gemini_estimate"]} 次（分段 {plan["gemini_chunks"]} 次，其余为合并预估）；含重试最多 {plan["gemini_max"]} 次\n'
-            f'PushPlus：预计 {plan["pushplus_estimate"]} 次；长报告拆分会增加次数，发送前再次核对\n'
+            + push_note +
             '图片 OCR / 语音识别 / 数据库处理：0 次外部 API\n'
-            '预检和次数估算：0 次外部 API。异常报警如触发，通常另需 1 次 PushPlus。\n'
+            '预检和次数估算：0 次外部 API。' + ('异常报警如触发，通常另需 1 次 PushPlus。' if plan.get('send_reports', True) and plan.get('push_enabled', True) else '') + '\n'
             '额度是本机估算，其他软件/升级前用量请到额度设置校准。')
 
-def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress, approve_plan=None):
+def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress, approve_plan=None,
+            *, history_batch=False, send_reports=True):
     if not rooms:
         raise ValueError('请至少选择一个群聊')
     if start > end:
@@ -324,12 +355,12 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
     if not summarize:
         progress({'percent':1,'stage':'本地预检','text':'正在校验联系人与全部消息分库'})
         verify_database_keys(cfg, secrets.get('db_keys', {}), cancel=cancel)
-    progress({'percent':1,'stage':'本地预检','text':'正在准备联系人与消息库；尚未调用外部 API'})
+    progress({'percent':1,'stage':'本地预检','groups':len(rooms),'text':'正在准备联系人与消息库；尚未调用外部 API'})
     check_cancel(cancel)
     people = contacts(cfg, secrets, cancel)
     images = ImageReader(cfg['wechat_dir'], secrets)
     voices = VoiceReader(cfg, secrets, cancel, progress, persist_cache=summarize)
-    job_id = cfg.get('scheduled_job_id') if summarize else None
+    job_id = cfg.get('scheduled_job_id') if summarize and not history_batch else None
     receipt_path = BASE/'scheduled_receipts'/f'{job_id}.json' if job_id else None
     receipt = {}
     if receipt_path:
@@ -347,7 +378,8 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
         conn = sqlite3.connect(str(Path(tmp)/'results.sqlite'))
         conn.execute('CREATE TABLE entries (identity TEXT PRIMARY KEY, room TEXT, moment INTEGER, body TEXT)')
         try:
-            count = 0
+            scanned = 0
+            last_update = time.monotonic()
             for row in messages(cfg, secrets, rooms, int(start.timestamp()), int(end.timestamp()), progress, cancel):
                 check_cancel(cancel)
                 if receipt.get(row['room'],{}).get('sent'):
@@ -357,10 +389,15 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     sid = row.get('server_id')
                     ident = f'{row["room"]}/{sid}' if sid else f'{row["room"]}/{row["shard"]}/{row["local_id"]}'
                     conn.execute('INSERT OR IGNORE INTO entries VALUES (?,?,?,?)', (ident,row['room'],row['create_time'],body))
-                    count += 1
-                if body and count and count % 200 == 0:
-                    progress(f'已解析 {count} 条有效记录')
+                scanned += 1
+                if scanned % 200 == 0 or time.monotonic()-last_update >= 1:
+                    last_update = time.monotonic()
+                    # Only successful inserts count. Duplicate rows are ignored by SQLite.
+                    progress({'scanned':scanned,'matched':conn.total_changes})
             conn.commit()
+            records = conn.total_changes
+            progress({'percent':54,'stage':'统计有效记录','scanned':scanned,'records':records,
+                      'text':f'已检查 {scanned} 条，筛选、去重后共 {records} 条有效记录'})
             part_counts = {}
             resume_push_parts = 0
             for room in rooms:
@@ -372,28 +409,63 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                 elif summarize:
                     values = (r[0] for r in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,)))
                     part_counts[room] = sum(1 for _ in chunks(values))
-            push_enabled = summarize and any(a.get('enabled',True) for a in accounts(cfg,secrets,'pushplus'))
+            push_enabled = summarize and send_reports and any(a.get('enabled',True) for a in accounts(cfg,secrets,'pushplus'))
             plan = estimate_calls(list(part_counts.values()),push_enabled,int(cfg.get('max_api_calls',100)),resume_push_parts)
-            plan.update(records=conn.execute('SELECT count(*) FROM entries').fetchone()[0],groups=len(rooms),local_only=not summarize)
-            progress({'percent':55,'stage':'调用次数预估','text':plan_text(plan)})
+            plan.update(records=records,groups=len(rooms),local_only=not summarize)
+            if history_batch:
+                names = dict(batch_stems(rooms, people))
+                plan.update(batch_names=[v[1] for v in names.values()], send_reports=send_reports, push_enabled=push_enabled)
+            progress({'percent':55,'stage':'确认导出范围' if not summarize else '调用次数预估','text':plan_text(plan)})
             if approve_plan is not None and not approve_plan(plan):
                 raise Cancelled('已取消，尚未发送本次聊天内容到外部 API')
             check_cancel(cancel)
+            def write_record(room, name, path):
+                total = conn.execute('SELECT count(*) FROM entries WHERE room=?', (room,)).fetchone()[0]
+                with path.open('x',encoding='utf-8') as out:
+                    out.write(f'# {name}\n\n群标识：{room}\n\n区间：{start} 至 {end}\n\n人物：{person or "全群"}；有效记录：{total}\n\n')
+                    out.write('范围仅含本机已同步记录；已过滤常见水贴。未解码图片和未转写语音保留占位标记。\n\n')
+                    for (body,) in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity', (room,)):
+                        check_cancel(cancel)
+                        out.write(body+'\n\n')
+                exports.append(str(path))
+                progress(f'已导出 {name}：{total} 条，{path}')
+                return total
+
+            if history_batch:
+                # Finish every local file before a quota, network or model failure can interrupt the batch.
+                batch = outdir / f'历史查询_{datetime.now():%Y%m%d_%H%M%S_%f}'
+                batch.mkdir()
+                totals = {}
+                export_span = 2 if summarize and records else 44
+                for index, (room, (name, stem)) in enumerate(names.items()):
+                    check_cancel(cancel)
+                    progress({'percent':55+export_span*index/len(names),'stage':'导出记录','group_index':index+1,
+                              'text':f'正在导出 {index+1}/{len(names)} · {name}'})
+                    totals[room] = write_record(room, name, batch / (stem + '.md'))
+                if not summarize or not any(totals.values()):
+                    progress({'percent':99,'stage':'收尾','text':f'已导出 {len(exports)} 个群，共 {records} 条有效记录'
+                              + ('。无有效记录，跳过分析和推送。' if summarize else '')})
+                    return exports
+                outdir = batch / 'Gemini复盘'
+                outdir.mkdir()
             if summarize:
                 if plan['gemini_chunks'] > int(cfg.get('max_api_calls',100)):
                     raise ValueError(f'仅分段就需 {plan["gemini_chunks"]} 次 Gemini 调用，超过单任务上限；请缩短范围或选择仅导出')
                 tracker = UsageTracker()
                 for service,needed,model in [('gemini',plan['gemini_chunks'],cfg['model']),('pushplus',plan['pushplus_estimate'],'')]:
+                    if service == 'pushplus' and not push_enabled:
+                        continue
                     remaining = CredentialPool(cfg,secrets,service,tracker).capacity()
                     if service == 'gemini':
                         capacities = [CredentialPool({**cfg,'model':name},secrets,service,tracker).capacity() for name in candidates(model)]
                         remaining = None if any(n is None for n in capacities) else sum(capacities)
                     if remaining is not None and needed > remaining:
                         raise ValueError(f'{service} 至少需 {needed} 次，设置的今日剩余仅 {remaining} 次；请校准额度或仅导出')
+            pending_reports = []
             for room_index,room in enumerate(rooms):
                 check_cancel(cancel)
                 room_start,room_span = 57+40*room_index/len(rooms),40/len(rooms)
-                progress({'percent':room_start,'stage':'导出记录','text':f'正在处理群聊 {room_index+1}/{len(rooms)}'})
+                progress({'percent':room_start,'group_index':room_index+1,'stage':'分群复盘' if history_batch else '导出记录','text':f'正在处理群聊 {room_index+1}/{len(rooms)}'})
                 previous = receipt.get(room,{})
                 if previous.get('sent'):
                     exports.extend(previous.get('files',[]))
@@ -406,18 +478,15 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     checkpoint()
                     exports.extend(previous['files'])
                     continue
-                total = conn.execute('SELECT count(*) FROM entries WHERE room=?', (room,)).fetchone()[0]
-                name = display(people, room)
-                label = f'{filename(name)}_{filename(room)}_{datetime.now():%Y%m%d_%H%M%S_%f}'
-                path = outdir/(label+'.md')
-                with path.open('w',encoding='utf-8') as out:
-                    out.write(f'# {name}\n\n群标识：{room}\n\n区间：{start} 至 {end}\n\n人物：{person or "全群"}；有效记录：{total}\n\n')
-                    out.write('范围仅含本机已同步记录；已过滤常见水贴。未解码图片和未转写语音保留占位标记。\n\n')
-                    for (body,) in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity', (room,)):
-                        check_cancel(cancel)
-                        out.write(body+'\n\n')
-                exports.append(str(path))
-                progress(f'已导出 {name}：{total} 条，{path}')
+                if history_batch:
+                    name, label = names[room]
+                    total = totals[room]
+                    path = batch / (label + '.md')
+                else:
+                    name = display(people, room)
+                    label = f'{filename(name)}_{filename(room)}_{datetime.now():%Y%m%d_%H%M%S_%f}'
+                    path = outdir/(label+'.md')
+                    total = write_record(room, name, path)
                 if summarize and total:
                     if summary_engine is None:
                         summary_engine = Summarizer(cfg,secrets,cancel,progress)
@@ -425,8 +494,9 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     summary_engine.progress_start = room_start+room_span*.05
                     summary_engine.progress_span = room_span*.88
                     partial = outdir/(label+'_分段摘要.md')
-                    with partial.open('w',encoding='utf-8') as saved:
-                        values = (r[0] for r in conn.execute('SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,)))
+                    with partial.open('w',encoding='utf-8') as saved, closing(conn.execute(
+                            'SELECT body FROM entries WHERE room=? ORDER BY moment,identity',(room,))) as cursor:
+                        values = (r[0] for r in cursor)
                         result = summary_engine.summarize(values, f'群聊：{name}；关注人：{person or "全群"}。',saved)
                     voice_gaps = conn.execute('SELECT count(*) FROM entries WHERE room=? AND instr(body,?)>0',
                         (room,'[语音消息：')).fetchone()[0]
@@ -442,6 +512,11 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                     reading = outdir/(label+'_阅读版.html')
                     reading.write_text(report_document(report.read_text(encoding='utf-8'),name+' · 复盘'),encoding='utf-8')
                     exports.append(str(reading))
+                    if history_batch:
+                        progress(f'已保存 {name} 的 Gemini 复盘：{report}')
+                        if push_enabled:
+                            pending_reports.append((name,report))
+                        continue
                     receipt[room] = {'report':str(report),'files':[str(path),str(report),str(reading)],'sent':False}
                     checkpoint()
                     check_cancel(cancel)
@@ -452,6 +527,16 @@ def extract(cfg, secrets, rooms, start, end, person, summarize, cancel, progress
                 elif receipt_path:
                     receipt[room] = {'files':[str(path)],'sent':True}
                     checkpoint()
+            if history_batch and send_reports and not push_enabled:
+                progress('未配置可用的 PushPlus 账号，本次分析报告已保存到本机，未推送手机。')
+            # A failed phone notification must not interrupt another group's analysis.
+            for index,(name,report) in enumerate(pending_reports):
+                check_cancel(cancel)
+                progress({'percent':97+2*index/len(pending_reports),'stage':'推送报告',
+                          'group_index':index+1,'groups':len(pending_reports),
+                          'text':f'正在推送 {index+1}/{len(pending_reports)} · {name}'})
+                progress(push(secrets.get('pushplus_token',''), cfg.get('report_title_prefix','群聊总结：')+name,
+                              report.read_text(encoding='utf-8'),cfg,progress,cancel,tracker,secrets))
             progress({'percent':99,'stage':'收尾','text':f'已生成 {len(exports)} 个文件，正在释放本地资源'})
             return exports
         finally:

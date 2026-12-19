@@ -1,20 +1,10 @@
 """Native transitions and shortcuts for the desktop workspace."""
-import ctypes
-import sys
 import tkinter as tk
+from tkinter import font as tkfont
 
 import customtkinter as ctk
-from macos_theme import MACOS_THEME as T, button, entry, family, frame, label
-
-
-def motion_enabled(widget):
-    root = widget._root()
-    if not hasattr(root, '_motion_enabled'):
-        permitted = ctypes.c_int(1)
-        if sys.platform == 'win32':
-            ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(permitted), 0)
-        root._motion_enabled = bool(permitted.value)
-    return root._motion_enabled
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
+from macos_theme import MACOS_THEME as T, button, entry, family, frame, label, glass_image, Tooltip, motion_enabled
 
 
 class Transition:
@@ -46,45 +36,204 @@ class Transition:
         step(1)
 
 
-class TabUnderline(tk.Canvas):
-    def __init__(self, parent, selector, pages):
-        super().__init__(parent, bg=T['nav_surface'], height=3, highlightthickness=0, bd=0)
-        self.pages, self.selector = pages, selector
-        self.target = 0
-        self.position = 0
-        self.transition = Transition(self)
-        self.mark = self.create_line(0, 1, 0, 1, width=3, capstyle='round', fill=T['primary'])
-        self.bind('<Configure>', lambda _: self.paint())
+class GlassTabs(tk.Canvas):
+    """The moving lens is a single cached surface, with stationary native text."""
+    def __init__(self, parent, values, command, height=38):
+        self.values=values
+        self.command=command
+        self.ui_scale=s=ctk.ScalingTracker.get_widget_scaling(parent)
+        self.face=tkfont.Font(root=parent,family=family(parent),size=-round(s*T['body_size']),weight='bold')
+        self.pad=round(3*s)
+        self.step=max(map(self.face.measure,values))+round(23*s)
+        w,h=self.step*len(values)+self.pad*2,round(height*s)
+        super().__init__(parent,width=w,height=h,highlightthickness=0,bd=0,bg=T['bg_window'],
+                         takefocus=True,cursor='hand2')
+        self.transition=Transition(self)
+        self.track=glass_image(self,w,h,'track')
+        self.lens=glass_image(self,self.step,h-self.pad*2,'lens')
+        self.create_image(0,0,anchor='nw',image=self.track)
+        self.hover_lens=glass_image(self,self.step,h-self.pad*2,'tab_hover')
+        self.hover_id=self.create_image(0,self.pad,anchor='nw',image=self.hover_lens,state='hidden')
+        self.thumb=self.create_image(self.pad,self.pad,anchor='nw',image=self.lens)
+        self.pos=0
+        self.index_selected=0
+        self.captions=[self.create_text(self.pad+round((i+.5)*self.step),h//2,
+                       text=name,font=self.face,fill=T['selected_text'] if i==0 else T['text'])
+                       for i,name in enumerate(values)]
+        self.bind('<Motion>',self.hover)
+        self.bind('<Leave>',lambda _:self.itemconfigure(self.hover_id,state='hidden'))
+        self.bind('<Button-1>',self.choose)
+        self.bind('<Left>',lambda _: self.command(values[(self.index_selected-1)%len(values)]))
+        self.bind('<Right>',lambda _: self.command(values[(self.index_selected+1)%len(values)]))
+        self.bind('<FocusIn>',lambda _:self.itemconfigure(self.captions[self.index_selected],fill=T['primary']))
+        self.bind('<FocusOut>',lambda _:self.itemconfigure(self.captions[self.index_selected],fill=T['selected_text']))
+
+    def hover(self,event):
+        index=(event.x-self.pad)//self.step
+        if 0<=index<len(self.values) and index!=self.index_selected:
+            self.coords(self.hover_id,self.pad+index*self.step,self.pad)
+            self.itemconfigure(self.hover_id,state='normal')
+        else:
+            self.itemconfigure(self.hover_id,state='hidden')
+
+    def choose(self,event):
+        self.focus_set()
+        index=max(0,min(len(self.values)-1,(event.x-self.pad)//self.step))
+        self.command(self.values[index])
+
+    def get(self):
+        return self.values[self.index_selected]
+
+    def set(self,name):
+        if name==self.get():
+            return
+        target=self.values.index(name)
+        self.itemconfigure(self.hover_id,state='hidden')
+        self.itemconfigure(self.captions[self.index_selected],fill=T['text'])
+        self.index_selected=target
+        self.itemconfigure(self.captions[target],fill=T['primary'] if self.focus_get()==self else T['selected_text'])
+        start=self.pos
+        def move(fraction):
+            self.pos=start+(target-start)*fraction
+            self.coords(self.thumb,self.pad+round(self.pos*self.step),self.pad)
+        self.transition.play(move)
+
+
+def sky():
+    """Draw the static backdrop once. Only the header needs a coloured backdrop."""
+    import math
+    w,h=1100,108
+    artwork=Image.new('RGB',(w,h),'#BAE7FF')
+    paint=ImageDraw.Draw(artwork,'RGBA')
+    for center,radius,color in [(15,405,(180,191,255)),(510,330,(98,196,255)),
+                                (805,291,(175,144,255)),(1097,268,(255,201,235))]:
+        for x in range(max(0,center-radius),min(w,center+radius)):
+            power=1-((x-center)/radius)**2
+            paint.line((x,0,x,h),fill=color+(round(200*power**2),))
+    # Offset curves imitate light reflected through the edge of a glass sheet.
+    for phase,level,amp,colour in [(45,37,54,(244,255,255,109)),(200,64,51,(107,167,255,88)),
+                                   (319,66,39,(255,255,255,93)),(-38,85,40,(133,255,241,100))]:
+        path=[(x,round(level+amp*math.sin((x+phase)/116))) for x in range(0,w+3,2)]
+        paint.polygon(path+[(w,h),(0,h)],fill=colour)
+        paint.line(path,fill=(255,255,255,160),width=2)
+    artwork=artwork.filter(ImageFilter.GaussianBlur(1.4))
+    fade=Image.new('L',(1,h))
+    fade.putdata([int(255*(1-(y/(h-1))**2.1)) for y in range(h)])
+    return Image.composite(artwork,Image.new('RGB',(w,h),T['bg_window']),fade.resize((w,h)))
+
+
+class GlassHeader(tk.Canvas):
+    """Live, DPI-scaled labels over a static backdrop with compact quota pills."""
+    def __init__(self,parent,app,version):
+        self.ui_scale=s=ctk.ScalingTracker.get_widget_scaling(parent)
+        super().__init__(parent,width=1,height=round(s*T['top_height']),bg=T['bg_window'],bd=0,highlightthickness=0)
+        self.app=app
+        self.version='v'+version
+        self.face=tkfont.Font(root=self,family=family(self),size=-round(s*T['small_size']))
+        self.title_face=tkfont.Font(root=self,family=family(self),size=-round(s*T['title_size']),weight='bold')
+        self.sky=sky()
+        self.background=self.create_image(0,0,anchor='nw')
+        self.size=None
+        self.surfaces=[]
+        self.badges={}
+        self.pending=None
+        self.bind('<Configure>',self.schedule)
+        self.bind('<Destroy>',self.dispose)
+        self.observers=[]
+        self.observe(app.banner)
+        self.observe(app.generated_model)
+        Tooltip(self,app.banner.get,tag='plan')
+        Tooltip(self,app.generated_model.get,tag='model')
+
+    def observe(self,var):
+        self.observers.append((var,var.trace_add('write',self.schedule)))
+
+    def dispose(self,_):
+        if self.pending:
+            self.after_cancel(self.pending)
+        for var,token in self.observers:
+            var.trace_remove('write',token)
+
+    def schedule(self,*_):
+        if self.pending is None:
+            self.pending=self.after_idle(self.paint)
+
+    def fit(self,value,width):
+        if self.face.measure(value)<=width:
+            return value
+        lo,hi=0,len(value)
+        while lo<hi:
+            mid=(lo+hi+1)//2
+            if self.face.measure(value[:mid]+'…')<=width:
+                lo=mid
+            else:
+                hi=mid-1
+        return value[:lo]+'…'
 
     def paint(self):
-        buttons = {child.cget('text'):child for child in self.selector.winfo_children()
-                   if isinstance(child, ctk.CTkButton)}
-        left_index = int(self.position)
-        right_index = min(len(self.pages)-1, left_index+1)
-        items = [buttons.get(self.pages[index]) for index in (left_index,right_index)]
-        if not all(item is not None and item.winfo_width()>1 for item in items):
+        self.pending=None
+        w,h=self.winfo_width(),self.winfo_height()
+        if w<30 or h<10:
             return
-        left, right = items
-        fraction = self.position-left_index
-        center = (left.winfo_rootx()+left.winfo_width()/2)*(1-fraction)
-        center += (right.winfo_rootx()+right.winfo_width()/2)*fraction - self.winfo_rootx()
-        half = (left.winfo_width()*(1-fraction)+right.winfo_width()*fraction)*.32
-        self.coords(self.mark, center-half, 1, center+half, 1)
-
-    def select(self, name):
-        self.target = self.pages.index(name)
-        start = self.position
-
-        def draw(fraction):
-            self.position = start + (self.target-start)*fraction
-            self.paint()
-
-        self.transition.play(draw)
+        s=self.ui_scale
+        p=lambda value:round(s*value)
+        state=(w,h,self.app.banner.get(),self.app.cfg['enabled'],self.app.generated_model.get(),
+               tuple(var.get() for var,_ in self.badges.values()))
+        if state==getattr(self,'_last_state',None):
+            return
+        self._last_state=state
+        if self.size!=(w,h):
+            self.size=w,h
+            self.art=ImageTk.PhotoImage(self.sky.resize((w,h),Image.Resampling.BILINEAR),master=self)
+            self.itemconfigure(self.background,image=self.art)
+        self.delete('info')
+        self.surfaces.clear()
+        def pill(x,y,width,height,kind,tag):
+            surface=glass_image(self,width,height,kind)
+            self.surfaces.append(surface)
+            self.create_image(x,y,anchor='nw',image=surface,tags=('info',tag))
+        title='微信聊天总结分析助手'
+        self.create_text(p(18),p(23),anchor='w',font=self.title_face,text=title,fill=T['text'],tags='info')
+        x=p(26)+self.title_face.measure(title)
+        vw=self.face.measure(self.version)+p(18)
+        pill(x,p(12),vw,p(23),'lens','version')
+        self.create_text(x+vw//2,p(23),text=self.version,font=self.face,fill=T['selected_text'],tags='info')
+        right=w-p(16)
+        # Reserve the actual space needed by the short local badge first.
+        # On a narrow display, compact spaces before dropping any quota digits.
+        free=right-x-vw-p(26)
+        labels={k:var.get() for k,(var,_) in self.badges.items()}
+        padding=p(22)
+        if sum(map(self.face.measure,labels.values()))+padding*3>free:
+            padding=p(14)
+            labels={k:v.replace('  ',' ').replace(' · ','·') for k,v in labels.items()}
+        for remaining,service in enumerate(('local','pushplus','gemini')):
+            _,meter=self.badges[service]
+            limit=free//(3-remaining)
+            value=self.fit(labels[service],limit-padding)
+            width=self.face.measure(value)+padding
+            free-=width
+            right-=width
+            pill(right,p(9),width,p(30),'mint' if service=='local' else 'lens',service)
+            self.create_text(right+width//2,p(24 if meter is None else 22),text=value,font=self.face,
+                             fill=T['success' if service=='local' else 'text'],tags=('info',service))
+            if meter is not None:
+                self.create_window(right+width//2,p(33),window=meter,width=max(1,width-p(32)),
+                                   height=max(2,p(1.5)),tags=('info',service))
+            right-=p(7)
+        banner=self.app.banner.get().replace('已保存 ','').replace('  ·  ',' · ')
+        mid=round(w*.44)
+        self.create_oval(p(20),p(49),p(27),p(56),width=0,
+                         fill=T['success' if self.app.cfg['enabled'] else 'muted'],tags=('info','plan'))
+        self.create_text(p(33),p(52),anchor='w',text=self.fit(banner,mid-p(45)),
+                         font=self.face,fill=T['muted'],tags=('info','plan'))
+        self.create_text(w-p(20),p(52),anchor='e',text=self.fit(self.app.generated_model.get(),w-mid-p(26)),
+                         font=self.face,fill=T['muted'],tags=('info','model'))
 
 
 class QuotaMeter(tk.Canvas):
     def __init__(self, parent):
-        super().__init__(parent, bg=T['quota_track'], height=3, highlightthickness=0, bd=0)
+        super().__init__(parent, bg=T['quota_track'], width=1, height=3, highlightthickness=0, bd=0)
         self.value = 0
         self.target = None
         self.transition = Transition(self)
@@ -208,7 +357,7 @@ def show_commands(app, _=None):
         ('任务管理', 'tasks'), ('刷新群列表', 'refresh_groups'), ('打开导出目录', 'open_exports'),
         ('检查更新', 'check_updates'), ('额度管理', 'quota'),
         ('图片 / 语音组件', 'optional_components'), ('使用说明', 'help'),
-        ('切换专注模式', 'focus_mode')))
+        ('查看运行日志', 'show_log'), ('定时日报设置', 'schedule_times'), ('切换专注模式', 'focus_mode')))
     scale = card._get_widget_scaling()
     listing = tk.Listbox(card, exportselection=False, font=(family(window), -round(14*scale)),
                          bg=T['bg_card'], fg=T['text'], selectbackground=T['selected_bg'],

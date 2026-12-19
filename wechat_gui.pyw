@@ -29,6 +29,70 @@ from task_manager_ui import TASK_NAMES, show_tasks
 from app_paths import APP_DIR
 import webbrowser
 
+class ReportProgress:
+    """One report's progress, independent of background quota and health checks."""
+    def __init__(self,kind,started,stage):
+        self.title={'export':'仅导出记录','job':'导出、分析与推送','analysis':'导出与分析','scheduled':'定时日报'}[kind]
+        self.started=started
+        self.stage=stage
+        self.state='running'
+        self.counts={}
+        self.percent=0
+        self.elapsed=0
+        self.estimate=None
+        self.waiting=None
+        self.phase_start=(0,0)
+
+    def update(self,stage,percent,details):
+        self.stage=stage
+        for key in ('scanned','matched','records','groups','group_index'):
+            if key in details:
+                self.counts[key]=details[key]
+        if percent<=self.percent:
+            return
+        self.percent=percent
+        elapsed=time.monotonic()-self.started
+        if percent==55:
+            # Local processing speed cannot predict the cost of cloud requests.
+            self.phase_start=(percent,elapsed)
+            self.estimate=None
+        base,start=self.phase_start
+        if percent-base>=3 and elapsed-start>=1:
+            self.estimate=elapsed+(elapsed-start)*(100-percent)/(percent-base)
+
+    def finish(self,kind):
+        self.elapsed=time.monotonic()-self.started
+        self.state={'done':'done','cancel':'idle'}.get(kind,'error')
+        self.stage={'done':'已完成','cancel':'已取消'}.get(kind,'执行失败')
+        if kind=='done':
+            self.percent=100
+
+    def display(self,cancelling=False):
+        def duration(seconds):
+            mins,secs=divmod(max(0,int(seconds)),60)
+            hours,mins=divmod(mins,60)
+            return (f'{hours} 小时 ' if hours else '')+(f'{mins} 分 ' if hours or mins else '')+f'{secs} 秒'
+        running=self.state=='running'
+        elapsed=(self.waiting if self.waiting is not None else time.monotonic())-self.started if running else self.elapsed
+        clock=('已用 ' if running else '用时 ')+duration(elapsed)
+        stage=self.stage
+        c=self.counts
+        if running and cancelling:
+            stage='正在取消'
+        elif running and self.waiting is None:
+            remaining=self.estimate-elapsed if self.estimate is not None else 0
+            clock+='    '+('预计剩余 '+duration(max(1,round(remaining))) if remaining>0 else '剩余时间估算中')
+            if c.get('group_index') and c.get('groups'):
+                stage+=f' · 第 {c["group_index"]}/{c["groups"]} 群'
+        if 'records' in c:
+            records=f'有效记录共 {c["records"]:,} 条'
+        elif 'scanned' in c:
+            records=f'已检查 {c["scanned"]:,} 条 · 有效 {c["matched"]:,} 条'
+        else:
+            records='正在统计记录…' if running else '未完成记录统计'
+        return f'{self.title}  ·  {stage}  {self.percent:.0f}%',records,clock
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -55,6 +119,7 @@ class App:
         self.progress_text = tk.StringVar(value='等待任务')
         self.task_kind = None
         self.task_started = None
+        self.report_progress = None
         self.last_task = None
         self.discard_on_cancel = False
         self.progress_stage = '等待任务'
@@ -71,12 +136,6 @@ class App:
             tabs.select(self.config)
         from auto_update import start_auto_updates
         start_auto_updates(self)
-
-    def build_daily(self):
-        macos_ui.build_daily(self)
-
-    def build_history(self):
-        macos_ui.build_history(self)
 
     def build_config(self):
         macos_ui.build_config(self)
@@ -103,6 +162,7 @@ class App:
     def refresh_banner(self):
         enabled = self.cfg['enabled']
         count = len(self.cfg['selected_groups'])
+        self.ui_controls['restore_daily'].configure(state='normal' if count else 'disabled')
         self.toggle.configure(text='暂停定时计划' if enabled else '恢复定时计划' if count else '启用定时计划')
         if count:
             state = '定时计划已启用' if enabled else '定时计划已暂停'
@@ -123,7 +183,6 @@ class App:
 
     def revoke_daily_plan(self):
         """Remove the saved recurring plan and cancel an active scheduled run."""
-        previous_groups = self.cfg['selected_groups']
         cfg = dict(self.cfg, enabled=False, selected_groups={})
         previous_state = self.scheduler.state
         self.scheduler.clear_plan()
@@ -136,26 +195,50 @@ class App:
         self.cfg = cfg
         if self.task_kind == 'scheduled' and self.busy:
             self.cancel_task()
-        for group_id in previous_groups:
-            if group_id in self.selected:
-                self.selected[group_id].set(False)
-        macos_ui.refresh_selection(self)
         self.refresh_banner()
         self.status.set('定时计划已撤销，正在停止本轮定时汇总' if self.busy and self.task_kind == 'scheduled'
                         else '定时计划已撤销')
 
-    def save_daily(self):
+    def checked_rooms(self):
+        return tuple(rid for rid, flag in self.selected.items() if rid in self.groups and flag.get())
+
+    def restore_daily_groups(self):
+        saved = self.cfg['selected_groups']
+        if not saved or not self.groups:
+            self.status.set('请先刷新群列表并确认已保存定时日报。')
+            return
+        for rid, flag in self.selected.items():
+            flag.set(rid in saved)
+        self.selected_groups_marked.clear()
+        self.selected_groups_snapshot = None
+        self.search.set('')
+        self.draw_groups()
+        count = len(self.checked_rooms())
+        self.status.set(f'已载入 {count} 个日报群' + (f'，有 {len(saved)-count} 个群不在当前列表中' if count<len(saved) else ''))
+
+    def edit_schedule(self):
+        from macos_dialogs import schedule_dialog
+        rooms = self.checked_rooms()
+        if not rooms:
+            messagebox.showinfo('定时日报设置','请先勾选至少一个群聊，或点击“载入日报群”恢复已保存的名单。',parent=self.root)
+            return
+        names = [macos_ui.display_group_name(self.groups[rid]) for rid in rooms]
+        return schedule_dialog(self.root, self.schedule, names, self.save_daily)
+
+    def save_daily(self, schedule=None):
         try:
-            self.cfg['schedule_times'] = ', '.join(times(self.schedule.get()))
-            self.cfg['selected_groups'] = {rid:self.groups[rid] for rid,var in self.selected.items() if var.get() and rid in self.groups}
-            self.cfg['enable_image_ocr'] = self.ocr.get()
-            self.cfg['enable_voice_asr'] = self.asr.get()
-            self.schedule.set(self.cfg['schedule_times'])
-            save_config(self.cfg)
+            cfg = dict(self.cfg, schedule_times=', '.join(times(self.schedule.get() if schedule is None else schedule)),
+                       selected_groups={rid:self.groups[rid] for rid in self.checked_rooms()},
+                       enable_image_ocr=self.ocr.get(), enable_voice_asr=self.asr.get())
+            save_config(cfg)
+            self.cfg = cfg
+            self.schedule.set(cfg['schedule_times'])
             self.refresh_banner()
-            self.status.set('日常设置已保存')
+            self.status.set('定时日报已保存' + ('，请点击“启用定时计划”或“恢复定时计划”开始自动运行' if not cfg['enabled'] else ''))
+            return True
         except Exception as exc:
             messagebox.showerror('保存失败',safe_error(exc,self.secrets))
+            return False
 
     def save_base(self):
         if self.busy:
@@ -277,12 +360,17 @@ class App:
         self.progress_stage = {'job':'本地预检','export':'本地导出','scheduled':'定时任务本地预检','groups':'刷新群列表',
                                'health':'检查运行状态','push':'测试手机推送','quota':'查询 API 额度'}.get(kind,'正在执行')
         self.progress_text.set(self.progress_stage+' · 约 0%')
-        determinate = kind in ('job','export','scheduled')
+        determinate = kind in ('job','export','analysis','scheduled')
         self.progress_bar.configure(mode='determinate' if determinate else 'indeterminate')
         if not determinate:
             self.progress_bar.start(12)
         self.cancel.clear()
         self.status.set('正在执行…')
+        if determinate:
+            self.report_progress = ReportProgress(kind,self.task_started,self.progress_stage)
+            self.write_log(f'—— {datetime.now():%m-%d %H:%M:%S}  {self.report_progress.title} ——')
+            if kind!='scheduled' or self.root.state() in ('normal','zoomed'):
+                macos_ui.show_log(self)
         def run():
             try:
                 result = task()
@@ -295,7 +383,7 @@ class App:
                     self.events.put(('cancel','任务已取消；当前请求已结束，未继续重试或推送'))
                     return
                 error = safe_error(exc,self.secrets)
-                if kind not in ('export','health','quota') and accounts(self.cfg,self.secrets,'pushplus'):
+                if kind not in ('export','analysis','health','quota') and accounts(self.cfg,self.secrets,'pushplus'):
                     try:
                         push(self.secrets.get('pushplus_token',''),'⚠️ 运行异常提醒',error,self.cfg,self.progress,self.cancel,secrets=self.secrets)
                         self.events.put(('error_sent',error))
@@ -343,11 +431,10 @@ class App:
             if rid not in self.selected:
                 self.selected[rid] = tk.BooleanVar(value=rid in self.cfg['selected_groups'])
         self.draw_groups()
-        self.filter_history_groups()
 
     def group_label(self, rid, name):
         other_names = [value for value in self.group_aliases.get(rid, []) if value != name]
-        return name + ('（群名：' + ' / '.join(other_names) + '）' if other_names else '')
+        return macos_ui.display_group_name(name + ('（群名：' + ' / '.join(other_names) + '）' if other_names else ''))
 
     def draw_groups(self):
         if self.group_search_task is not None:
@@ -360,7 +447,7 @@ class App:
         if removed:
             listing.delete(*removed)
         for index, (rid, name) in enumerate(matches):
-            text = f'{self.group_label(rid,name)}  ({rid})'
+            text = f'  {self.group_label(rid,name)}  ({rid})'
             image = self.root._group_check_icons[int(self.selected[rid].get())]
             if listing.exists(rid):
                 listing.item(rid,text=text,image=image)
@@ -378,7 +465,11 @@ class App:
         self.group_canvas.yview_moveto(0)
 
     def scroll_groups(self, event):
-        target = self.root.winfo_containing(event.x_root,event.y_root)
+        # A wheel event delivered to a list already has an unambiguous target.
+        # Use pointer hit testing only for events routed through the top-level.
+        target = event.widget
+        if not any(target is view for view, _ in self.scroll_targets):
+            target = self.root.winfo_containing(event.x_root,event.y_root)
         while target is not None:
             for canvas,scrollbar in self.scroll_targets:
                 if target in (canvas,scrollbar):
@@ -388,60 +479,74 @@ class App:
                     return 'break'
             target = getattr(target,'master',None)
 
-    def filter_history_groups(self):
-        matches = matching_groups(self.groups,self.group_aliases,self.history_search.get())
-        labels = [self.group_label(rid,name)+' | '+rid for rid,name in matches]
-        previous = self.group_choice.get()
-        self.group_choice.configure(values=labels)
-        if previous not in labels:
-            self.group_choice.set(labels[0] if len(labels) == 1 else '')
-        if not labels:
-            self.history_count.set('无匹配，请修改关键词或刷新群列表')
-        elif len(labels) == 1:
-            self.history_count.set('匹配 1 个群，已选中')
-        else:
-            self.history_count.set(f'匹配 {len(labels)} 个群，请从右侧“目标群聊”选择 →')
-        macos_ui.history_attention(self,flash=bool(self.history_search.get().strip()) and len(labels)>1)
+    def clear_person(self):
+        self.selected_participant = None
+        self.person.set('')
 
-    def quick(self, years=0, months=0):
+    def date_edited(self, *_):
+        if not self.setting_range:
+            self.range_mode = '自定义'
+            macos_ui.update_range(self)
+
+    def query_range(self):
+        if self.range_mode == '自定义':
+            start = datetime.strptime(self.start.get().strip(),'%Y-%m-%d %H:%M')
+            end = datetime.strptime(self.end.get().strip(),'%Y-%m-%d %H:%M') + timedelta(seconds=59)
+            if start > end:
+                raise ValueError('起始时间不能晚于结束时间')
+            return start, end
         end = datetime.now()
-        if months:
+        if self.range_mode == '过去24小时':
+            return end-timedelta(hours=24), end
+        if self.range_mode == '近1个月':
             start = month_before(end)
-        elif years:
+        elif self.range_mode == '近7天':
+            start = end-timedelta(days=7)
+        else:
+            years = int(self.range_mode[1:-1])
             try:
                 start = end.replace(year=end.year-years)
             except ValueError:
                 start = end.replace(year=end.year-years,day=28)
-        else:
-            start = end-timedelta(days=7)
-        self.start.set(start.strftime('%Y-%m-%d 00:00'))
-        self.end.set(end.strftime('%Y-%m-%d %H:%M'))
+        return start.replace(hour=0,minute=0,second=0,microsecond=0), end
 
-    def daily_job(self):
-        end = datetime.now()
-        return self.run_extract(list(self.cfg['selected_groups']),end-timedelta(hours=24),end,'',True)
+    def update_range_dates(self):
+        start, end = self.query_range()
+        self.setting_range = True
+        try:
+            for field, value in ((self.start,start),(self.end,end)):
+                shown = value.strftime('%Y-%m-%d %H:%M')
+                if field.get() != shown:
+                    field.set(shown)
+        finally:
+            self.setting_range = False
+        return start, end
+
+    def quick(self, preset):
+        self.range_mode = preset
+        self.update_range_dates()
+        macos_ui.update_range(self)
 
     def custom(self, summarize):
         try:
-            selection = self.group_choice.get()
-            if not selection:
-                raise ValueError('请先刷新并选择目标群聊')
-            room = selection.rsplit(' | ',1)[1]
-            if room not in self.groups or selection not in self.group_choice['values']:
-                raise ValueError('请选择搜索结果中的目标群聊')
-            start = datetime.strptime(self.start.get().strip(),'%Y-%m-%d %H:%M')
-            end = datetime.strptime(self.end.get().strip(),'%Y-%m-%d %H:%M')+timedelta(seconds=59)
             from history_selectors import participant_filter
-            self.run_extract([room],start,end,participant_filter(self),summarize)
+            rooms = self.checked_rooms()
+            if not rooms:
+                raise ValueError('请先在左侧勾选一个或多个群聊')
+            start, end = self.update_range_dates()
+            self.run_extract(list(rooms),start,end,participant_filter(self),summarize,
+                             history_batch=True,send_reports=summarize)
         except Exception as exc:
-            messagebox.showerror('输入有误',str(exc))
+            messagebox.showerror('输入有误',str(exc),parent=self.root)
 
-    def run_extract(self, rooms, start, end, person, summarize):
+    def run_extract(self, rooms, start, end, person, summarize, *, history_batch=False, send_reports=True):
         cfg,secret = copy.deepcopy(self.cfg),copy.deepcopy(self.secrets)
-        kind = 'job' if summarize else 'export'
+        cfg.update(enable_image_ocr=self.ocr.get(), enable_voice_asr=self.asr.get())
+        kind = ('job' if send_reports else 'analysis') if summarize else 'export'
         if not summarize and self.offline_export_keys is not None:
             secret['db_keys'] = self.offline_export_keys
-        started = self.launch(lambda:extract(cfg,secret,rooms,start,end,person,summarize,self.cancel,self.progress,self.approve_plan),kind)
+        started = self.launch(lambda:extract(cfg,secret,rooms,start,end,person,summarize,self.cancel,self.progress,
+                              self.approve_plan,history_batch=history_batch,send_reports=send_reports),kind)
         if started and not summarize:
             self.offline_export_keys = None
         return started
@@ -469,6 +574,8 @@ class App:
         self.launch(check,'health')
 
     def tick(self):
+        if self.range_mode != '自定义':
+            self.update_range_dates()
         if not self.busy and time.monotonic() >= self.next_quota_sync:
             self.next_quota_sync = time.monotonic()+1800
             candidates = [a for a in accounts(self.cfg,self.secrets,'pushplus')
@@ -502,6 +609,14 @@ class App:
                 self.health()
         self.root.after(10000,self.tick)
 
+    def write_log(self, text):
+        self.log_lines.append(text+'\n')
+        if self.log is not None and self.log.winfo_exists():
+            self.log.configure(state='normal')
+            self.log.insert('end',text+'\n')
+            self.log.see('end')
+            self.log.configure(state='disabled')
+
     def poll(self):
         if time.monotonic() >= self.next_usage_refresh:
             refresh_usage(self)
@@ -515,10 +630,25 @@ class App:
                 if self.cancel.is_set():
                     decision['approved'] = False
                 else:
-                    self.progress_stage = '等待确认调用预估'
-                    self.progress_text.set('等待确认调用预估 · 约 55%（本地预检已完成）')
-                    balances = '\n'+self.usage_vars['gemini'].get()+'\n'+self.usage_vars['pushplus'].get()
-                    decision['approved'] = messagebox.askyesno('本次任务 API 调用预估',plan_text(plan)+balances+'\n\n是否继续？',parent=self.root)
+                    report=self.report_progress
+                    report.waiting=time.monotonic()
+                    self.progress_stage=report.stage='等待确认导出' if plan.get('local_only') else '等待确认分析及推送'
+                    self.progress_text.set(self.progress_stage+' · 55%')
+                    macos_ui.update_log_progress(self)
+                    prompt=plan_text(plan)
+                    if not plan.get('local_only'):
+                        prompt+='\n'+self.usage_vars['gemini'].get()+'\n'+self.usage_vars['pushplus'].get()
+                    parent=self.log.winfo_toplevel() if self.log is not None and self.log.winfo_exists() and self.log.winfo_viewable() else self.root
+                    try:
+                        decision['approved']=messagebox.askyesno('确认本次导出' if plan.get('local_only') else '确认分析与手机推送',
+                                                                 prompt+'\n\n是否继续？',parent=parent)
+                    except tk.TclError:
+                        # Closing the parent dialog must not leave a worker waiting for approval.
+                        decision['approved']=False
+                    finally:
+                        report.started+=time.monotonic()-report.waiting
+                        report.waiting=None
+                        report.stage='导出记录' if decision.get('approved') else '正在取消'
                 ready.set()
                 continue
             if kind.startswith('ui_'):
@@ -544,16 +674,20 @@ class App:
                         self.progress_bar.configure(mode='determinate')
                         self.progress_value.set(max(self.progress_value.get(),min(99,float(value['percent']))))
                     self.progress_stage = value.get('stage',self.progress_stage)
-                    if value.get('usage_changed'):
-                        refresh_usage(self)
+                    if self.report_progress and self.report_progress.state=='running':
+                        self.report_progress.update(self.progress_stage,self.progress_value.get(),value)
+                    if 'scanned' in value and not value.get('text'):
+                        continue
                     value = value.get('text','')
                 value = value or self.progress_stage
                 self.status.set(value.splitlines()[0])
                 self.progress_text.set(f'{self.progress_stage} · 约 {self.progress_value.get():.0f}% · {value.splitlines()[0][:75]}')
-                self.log.insert('end',value+'\n')
-                self.log.see('end')
+                self.write_log(value)
                 continue
             self.busy = False
+            if self.report_progress and self.report_progress.state=='running':
+                self.report_progress.finish(kind)
+                macos_ui.update_log_progress(self)
             self.progress_bar.stop()
             self.progress_bar.configure(mode='determinate')
             if kind == 'done':
@@ -575,6 +709,8 @@ class App:
                         self.scheduler.finish(self.active_schedule)
                         self.active_schedule = None
                     msg = f'任务完成，生成 {len(result)} 个本地文件；推送状态见运行记录'
+                elif task == 'analysis':
+                    msg = f'分析完成，生成 {len(result)} 个本地文件'
                 elif task == 'export':
                     msg = f'导出完成，生成 {len(result)} 个本地文件'
                 elif task == 'quota':
@@ -595,7 +731,7 @@ class App:
                 msg = value
             else:
                 msg = '执行失败：'+value
-                if kind != 'error_sent' and self.task_kind not in ('export','quota'):
+                if kind != 'error_sent' and self.task_kind not in ('export','analysis','quota'):
                     self.cfg['pending_alert'] = msg
                 if self.task_kind != 'export':
                     self.next_health = min(self.next_health,time.monotonic()+20)
@@ -624,8 +760,9 @@ class App:
                 self.cfg['last_run_status'] = status
                 save_config(self.cfg)
             self.status.set(status)
-            self.log.insert('end',status+'\n')
-            self.log.see('end')
+            self.write_log(status)
+        if self.report_progress and self.report_progress.state=='running':
+            macos_ui.update_log_progress(self)
         self.root.after(150,self.poll)
 
     def open_exports(self):

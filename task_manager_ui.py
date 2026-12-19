@@ -12,6 +12,7 @@ from secure_store import safe_error
 TASK_NAMES = {
     'job': '手动导出 / 汇总',
     'export': '仅导出记录',
+    'analysis': '导出与 Gemini 分析',
     'scheduled': '定时汇总',
     'groups': '刷新群列表',
     'health': '检查运行状态',
@@ -64,7 +65,9 @@ def show_tasks(app):
 
     def open_daily():
         close()
-        app.tabs.select('日常汇总')
+        app.tabs.select(app.workspace)
+        if app.cfg['selected_groups']:
+            app.restore_daily_groups()
 
     edit = button(schedule_actions, '修改群聊或时间', open_daily, width=116)
     edit.pack(side='left')

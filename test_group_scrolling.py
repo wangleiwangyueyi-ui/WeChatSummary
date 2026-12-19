@@ -24,7 +24,7 @@ class GroupScrollingTests(unittest.TestCase):
             try:
                 app = gui.App(root)
                 root.geometry('1100x740+0+0')
-                app.tabs.select('日常汇总')
+                app.tabs.select('群聊汇总与查询')
                 groups = {f'{i:04d}@chatroom': f'测试群 {i:04d}' for i in range(815)}
                 started = time.perf_counter()
                 app.set_groups((groups, {}))

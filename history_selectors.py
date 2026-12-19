@@ -15,7 +15,23 @@ from task_control import Cancelled, check_cancel
 import hashlib
 
 
-def calendar_dialog(parent, variable, title):
+def custom_range_dialog(app):
+    # Only replace the active range after both dates have been confirmed.
+    start = tk.StringVar(app.root, value=app.start.get())
+    end = tk.StringVar(app.root, value=app.end.get())
+    def apply():
+        if start.get() > end.get():
+            messagebox.showerror('时间范围', '结束时间不能早于起始时间。', parent=app.root)
+            choose_end()
+            return
+        app.start.set(start.get())
+        app.end.set(end.get())
+    def choose_end():
+        calendar_dialog(app.root, end, '自定义时间 · 结束时间（2/2）', apply)
+    return calendar_dialog(app.root, start, '自定义时间 · 起始时间（1/2）', choose_end)
+
+
+def calendar_dialog(parent, variable, title, on_apply=None):
     try:
         initial = datetime.strptime(variable.get(), '%Y-%m-%d %H:%M')
     except ValueError:
@@ -106,15 +122,20 @@ def calendar_dialog(parent, variable, title):
             return
         variable.set(f'{value.year:04d}-{value.month:02d}-{value.day:02d} {value.hour:02d}:{value.minute:02d}')
         window.destroy()
+        if on_apply:
+            on_apply()
     button(clock, '确定', apply, primary=True, width=76).pack(side='right')
     draw()
     reveal(window)
+    if on_apply:
+        window.grab_set()
     return window
 
 
 def history_participants(cfg, secrets, room, cancel):
     people = contacts(cfg, secrets, cancel)
-    table = 'Msg_' + hashlib.md5(room.encode()).hexdigest()
+    rooms = (room,) if isinstance(room, str) else room
+    wanted = {'Msg_' + hashlib.md5(rid.encode()).hexdigest() for rid in rooms}
     members = set()
     missing = []
     for source in message_sources(storage(cfg)):
@@ -122,9 +143,11 @@ def history_participants(cfg, secrets, room, cancel):
         try:
             with snapshot(source, secrets.get('db_keys', {}), cancel) as connection:
                 tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if table in tables and 'Name2Id' not in tables:
+                if wanted & tables and 'Name2Id' not in tables:
                     missing.append(source.name)
-                elif table in tables:
+                    continue
+                for table in wanted & tables:
+                    check_cancel(cancel)
                     members.update(row[0] for row in connection.execute(
                         f'SELECT DISTINCT n.user_name FROM "{table}" m JOIN Name2Id n ON n.rowid=m.real_sender_id') if row[0])
         except Cancelled:
@@ -136,9 +159,9 @@ def history_participants(cfg, secrets, room, cancel):
 
 
 def participant_dialog(app):
-    selection = app.group_choice.get()
-    if ' | ' not in selection:
-        messagebox.showinfo('选择群聊', '请先选择目标群聊。', parent=app.root)
+    rooms = app.checked_rooms()
+    if not rooms:
+        messagebox.showinfo('选择群聊', '请先在左侧勾选一个或多个群聊。', parent=app.root)
         return
     if app.busy:
         messagebox.showinfo('任务进行中', '请等当前任务结束后加载发言人。', parent=app.root)
@@ -147,8 +170,7 @@ def participant_dialog(app):
     if existing is not None and existing.winfo_exists():
         existing.lift()
         return
-    room = selection.rsplit(' | ', 1)[1]
-    window = app.participant_window = dialog(app.root, '选择群内发言人', 760, 530, (600, 430))
+    window = app.participant_window = dialog(app.root, f'选择发言人 · 已选 {len(rooms)} 个群', 760, 530, (600, 430))
     window.grid_rowconfigure(2, weight=1)
     query = tk.StringVar()
     search = search_entry(window, query, placeholder_text='搜索昵称、备注或微信标识')
@@ -175,12 +197,12 @@ def participant_dialog(app):
         stop.set()
         window.destroy()
     def use_all():
-        app.person.set('')
+        app.clear_person()
         close()
     def use_selected(_=None):
         chosen = listing.selection()
         if chosen:
-            if app.group_choice.get() != selection:
+            if app.checked_rooms() != rooms:
                 messagebox.showinfo('群聊已切换', '请重新打开当前群聊的发言人列表。', parent=window)
                 close()
                 return
@@ -206,7 +228,7 @@ def participant_dialog(app):
         secrets['db_keys'] = dict(app.offline_export_keys)
     def work():
         try:
-            result.put((True, history_participants(cfg, secrets, room, stop)))
+            result.put((True, history_participants(cfg, secrets, rooms, stop)))
         except Exception as exc:
             result.put((False, safe_error(exc, secrets)))
     def poll():

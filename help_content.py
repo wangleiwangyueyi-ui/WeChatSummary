@@ -20,19 +20,19 @@ CONFIG_ROWS=[
 ]
 TASK_ROWS=[
     ('仅导出记录','Markdown 原始记录','Gemini 0 次；PushPlus 0 次'),
-    ('总结并推送','摘要 + 复盘 + HTML 阅读版','Gemini 分段/合并；PushPlus 按条数'),
+    ('导出记录 + 分析 + 推送手机','聊天记录、复盘和 HTML 阅读版','Gemini 分析，PushPlus 推送报告'),
     ('已有摘要本地重排','另存 HTML 阅读副本','Gemini 0 次；PushPlus 0 次'),
     ('同步官网额度','更新官网用量及来源','最多 3 次 PushPlus 查询；不发送消息'),
 ]
 FLOW=[('01','准备与初始化','同步微信记录 → 首次初始化；已完成的电脑跳过初始化'),
-      ('02','选择范围','日常页勾选群聊，或历史页选择群、时间和发言人'),
-      ('03','本机读取与预检','解析文字 / 图片 / 语音，查看预计 API 次数'),
-      ('04','选择结果','仅导出：本机保存；总结推送：确认后分析并发送')]
+      ('02','选择范围','勾选一个或多个群，选择时间范围和发言人'),
+      ('03','选择操作','仅导出记录，或导出并通过 Gemini 分析、推送手机'),
+      ('04','查看进度','运行日志自动打开，预检后确认本次范围和调用次数')]
 PAGES=[
     ('快速上手',[
         {'kind':'flow','title':'四步完成一次任务','steps':FLOW},
         {'kind':'table','title':'先选择你要的结果','headers':('操作','得到什么','调用次数'),'rows':TASK_ROWS},
-        {'kind':'note','title':'界面怎么找','body':'顶部切换日常、历史和基础配置。右上“额度管理”添加 Key、建立独立额度组和校准用量，“任务管理”查看和取消当前任务。\n搜索输入后自动筛选，也可点击放大镜或按 Enter。历史页的匹配提示显示在搜索框下面，请在右侧选择目标群聊。\n底部细进度条的红色表示正在执行，绿色表示完成，灰色表示等待或已取消。文字会显示当前阶段。\n任务管理里可暂停或撤销定时计划。暂停可恢复，撤销则移除已保存的计划群聊。“取消当前任务”只结束这一轮。已经提交的远端请求不能撤回。'},
+        {'kind':'note','title':'界面怎么找','body':'在“群聊汇总与查询”中统一选择群聊、时间和发言人。右上“额度管理”添加 Key、建立独立额度组和校准用量，“任务管理”查看和取消当前任务。\n搜索输入后自动筛选，也可点击放大镜或按 Enter。在左侧勾选群聊，右侧核对名单。左右拖动分隔线可调整宽度，双击复位。点击起止时间可自定义范围，点击“清除”可恢复全部发言人。\n运行日志显示当前阶段和估计用时，预检完成后可看到筛选去重后的有效记录总数。关闭日志不会停止处理，可随时点击“运行日志”重新打开。\n任务管理里可暂停或撤销定时计划。暂停可恢复，撤销则移除已保存的计划群聊。“取消当前任务”只结束这一轮。已经提交的远端请求不能撤回。'},
     ]),
     ('配置与额度',[
         {'kind':'table','title':'配置对照表','headers':('配置项','从哪里获取 / 设置','用途'),'rows':CONFIG_ROWS},
@@ -95,4 +95,4 @@ def help_html():
     nav=''.join(f'<a href="#p{i}">{escape(name)}</a>' for i,(name,_) in enumerate(PAGES))
     return '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>软件使用说明</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f5f5f7;color:#1d1d1f;font:16px/1.8 -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif}main{max-width:1040px;margin:auto;padding:32px 20px}header{padding:12px 4px 24px}h1{font-size:28px;line-height:1.4;margin:0 0 8px}header p{color:#6e6e73;margin:0}nav{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}nav a{padding:7px 14px;border-radius:20px;background:#eaf2ff;color:#0062cc;text-decoration:none}h2{font-size:23px;margin:32px 4px 12px}section{background:white;border:1px solid #e5e5ea;border-radius:16px;padding:22px;margin:12px 0}h3{font-size:18px;margin:0 0 16px}p{margin:10px 0;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:15px}th,td{text-align:left;border-bottom:1px solid #e5e5ea;padding:12px;vertical-align:top}th{background:#f2f2f7}th:first-child,td:first-child{width:24%;font-weight:600}.table-wrap{overflow:auto}.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}.step{position:relative;background:#f5f8ff;border:1px solid #dce8ff;border-radius:12px;padding:14px}.step:not(:last-child):after{content:'→';position:absolute;right:-22px;top:44%;color:#007aff;font-size:22px}.step b{color:#007aff;font-size:22px}.step h4{margin:6px 0}.step p{font-size:14px;color:#6e6e73}@media(max-width:700px){main{padding:20px 12px}section{padding:16px}.flow{grid-template-columns:1fr;gap:26px}.step:not(:last-child):after{content:'↓';right:50%;top:auto;bottom:-28px}th,td{padding:8px;font-size:13px}}
-</style></head><body><main><header><h1>软件使用说明</h1><p>微信聊天总结分析助手 V1.0 · Boyce</p>'''+nav+'</header>'+''.join(parts)+'</main></body></html>'
+</style></head><body><main><header><h1>软件使用说明</h1><p>'''+escape(APP_NAME)+'</p>'+nav+'</header>'+''.join(parts)+'</main></body></html>'

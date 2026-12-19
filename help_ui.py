@@ -104,10 +104,9 @@ def show_guide(app):
     label(head,'从快速上手开始 · 表格查配置 · 流程看步骤',muted=True).pack(anchor='w',pady=(4,0))
     stack=PageStack(window)
     stack.grid(row=2,column=0,sticky='nsew',padx=16,pady=(10,0))
-    selector=ctk.CTkSegmentedButton(window,values=[name for name,_ in PAGES],command=stack.select,
-        font=font('dialog_label_size',True),height=34,fg_color=T['border_card'],selected_color=T['bg_card'],
-        selected_hover_color=T['bg_card'],unselected_color=T['border_card'],text_color=T['text'])
-    selector.grid(row=1,column=0,sticky='w',padx=16)
+    from motion_ui import GlassTabs
+    selector=GlassTabs(window,[name for name,_ in PAGES],stack.select,height=36)
+    selector.grid(row=1,column=0,padx=round(16*selector.ui_scale),sticky='w')
     stack.selector=selector
     for name,items in PAGES:
         page=HelpScrollFrame(stack,fg_color=T['bg_window'],corner_radius=0,
