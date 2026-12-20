@@ -11,3 +11,4 @@ pystray==0.19.5
 av==19.0.2
 tzdata
 customtkinter==6.0.0
+pywebview==6.2.1

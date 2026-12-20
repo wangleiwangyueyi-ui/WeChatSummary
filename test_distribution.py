@@ -14,7 +14,9 @@ class ReleaseTests(unittest.TestCase):
         from release_tools import prepare_release as builder
         required = ('initialize_offline.pyw', 'database_key_setup.py',
                     'initialize_images.pyw', 'image_key_once.py',
-                    'bootstrap/__init__.py', 'bootstrap/key.py', 'bootstrap/common.py')
+                    'bootstrap/__init__.py', 'bootstrap/key.py', 'bootstrap/common.py',
+                    'clear_wechat_logs.ps1', 'liquid_backend.py', 'liquid_host.py',
+                    'ui_dist/index.html', 'ui_dist/assets/app.js')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             project = root/'project'
@@ -53,14 +55,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_valid_release_and_dependency_selection(self):
         release,manifest=self.release()
-        with patch.object(updates,'VERSION','1.1.0'):
+        with patch.object(updates,'VERSION','1.1.0'), patch.object(updates,'RUNTIME_VERSION','1'):
             value=updates.read_release(self.session(release,manifest))
-        self.assertTrue(value['newer'])
-        self.assertIn('update',updates.choose_asset(value)['name'])
-        self.assertIn('setup',updates.choose_asset(value,installed=False)['name'])
-        value['runtime_version']='2'
-        self.assertIn('setup',updates.choose_asset(value)['name'])
-        self.assertIn('media',updates.choose_asset(value,components=True)['name'])
+            self.assertTrue(value['newer'])
+            self.assertIn('update',updates.choose_asset(value)['name'])
+            self.assertIn('setup',updates.choose_asset(value,installed=False)['name'])
+            value['runtime_version']='2'
+            self.assertIn('setup',updates.choose_asset(value)['name'])
+            self.assertIn('media',updates.choose_asset(value,components=True)['name'])
 
     def test_reject_wrong_host_wrong_manifest_and_prerelease(self):
         for mode in ('host','version','digest','size','prerelease'):

@@ -856,6 +856,21 @@ def main():
         kernel.CloseHandle(show_event)
         kernel.CloseHandle(mutex)
         return
+    try:
+        from liquid_host import can_use_liquid_ui, run_desktop
+        use_liquid = can_use_liquid_ui()
+    except Exception:
+        use_liquid = False
+    if use_liquid:
+        try:
+            run_desktop(show_event)
+        except Exception as exc:
+            ctypes.windll.user32.MessageBoxW(0, safe_error(exc), '启动失败', 0x10)
+        finally:
+            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel.CloseHandle(mutex)
+            kernel.CloseHandle(show_event)
+        return
     root = ctk.CTk()
     root.withdraw()
     try:

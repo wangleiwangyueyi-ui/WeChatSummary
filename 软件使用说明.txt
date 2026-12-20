@@ -1,8 +1,8 @@
-微信聊天总结分析助手 v1.2.14 by Boyce
+微信聊天总结分析助手 v1.3.0 by Boyce
 
 日常不注入、不操控微信 · 支持本机近十年记录一键批量导出 · 免费本地识图与语音转写 · 定时汇总
 
-界面导航：顶部三个分段按钮切换日常、历史和基础配置；同排右侧“额度管理”管理凭据与额度。
+界面导航：顶部采用 Apple Liquid Glass 液态玻璃分段标签切换“聊天汇总与查询”和“基础配置与初始化”；同排右侧“额度管理”管理凭据与额度，按 Ctrl+K 可快速呼出指令面板。
 额度胶囊显示各服务合计，将鼠标停留其上可查看当前凭据与统计来源。底部显示状态、已保存密钥数量和进度。
 右上“任务管理”显示当前任务、上次结果和定时计划。“暂停定时计划”保留计划供日后恢复。“撤销定时计划”移除计划中的群聊并结束这份计划，已生成的报告和聊天记录会保留。
 凭据管理窗口分为“1 选择凭据、2 编辑凭据与额度、3 用量与填写说明”。选择表格中的主项或备用项后编辑，底部保存、新增、删除和官网入口始终可见；较小窗口内可滚动查看表单与编号说明。
@@ -12,7 +12,7 @@ Windows 10/11 64 位、官方 Windows 微信。安装包自带独立 Python 运�
 首次安装下载 Setup 主程序包。仅文字导出与 Gemini 汇总不需要图片/语音组件；需要时在“基础配置与初始化 → 图片/语音组件”下载安装，然后勾选相应功能并保存。每位用户使用自己的账号、Key 和 Token，完成本机初始化。
 升级入口为“基础配置与初始化 → 检查更新”。软件从 GitHub Releases 查询正式版本，下载并校验后由用户点击安装；不会在任务运行时安装。常规界面与功能更新只需小型 Update 包，不重复下载模型。安装版个人数据位于 %LOCALAPPDATA%\WeChatSummary，更新和卸载保留该目录。
 手动准备新环境：从 https://www.python.org/downloads/windows/ 安装 Python 3.12 64 位并勾选 Add Python to PATH；在完整软件包目录执行 python -m pip install -r requirements.txt。启动入口为 pythonw.exe wechat_gui.pyw。语音模型和一次性初始化组件需要配套安装，不能只安装依赖就直接读取数据库。
-依赖包括 customtkinter、pycryptodome、lz4、zstandard、rapidocr_onnxruntime、google-genai、requests、Pillow、pystray、sherpa-onnx、pilk-nogil、av、tzdata。离线语音模型放在 models/sensevoice。新电脑必须单独适配、初始化，不能只复制程序和加密凭据就使用。
+依赖包括 pywebview、customtkinter、pycryptodome、lz4、zstandard、rapidocr_onnxruntime、google-genai、requests、Pillow、pystray、sherpa-onnx、pilk-nogil、av、tzdata。离线语音模型放在 models/sensevoice。新电脑必须单独适配、初始化，不能只复制程序和加密凭据就使用。
 
 二、设置微信与初始化
 1. 在微信设置中开启图片、文件自动下载；保持需要分析的群消息和附件已同步到本机。重点群建议取消折叠，打开群查看最近消息。

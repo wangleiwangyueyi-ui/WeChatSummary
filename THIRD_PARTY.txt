@@ -13,6 +13,13 @@ The daily application does not import its memory access code.
 - PyAV（BSD-3-Clause；包含 FFmpeg 组件，详见安装包许可证）：https://github.com/PyAV-Org/PyAV
 - 微信 V2 图片布局和候选校验参考（Apache-2.0）：https://github.com/fanyuantaier/wechatauto-replica/blob/main/wechatauto/media.py
 
+2026-12-20 新增：
+- Liquid Glass UI WebGL2 组件与物理折射引擎（MIT，Bilal Gürşen）：https://github.com/bilalgursen/liquid-glass
+- @ui-sdk/core 与 @ui-sdk/react 无障碍交互组件（MIT）：https://www.npmjs.com/package/@ui-sdk/react
+- React / React DOM（MIT）：https://react.dev/
+- Tailwind CSS（MIT）与 Lucide Icons（ISC）：https://tailwindcss.com/ 、https://lucide.dev/
+- pywebview（BSD-3-Clause）与 pythonnet（MIT）：https://github.com/r0x0r/pywebview
+
 Windows distribution:
 - Python: PSF license; LICENSE_PYTHON.txt is included with the runtime.
 - Tcl/Tk and support libraries retain their upstream notices.
